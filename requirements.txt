@@ -1,0 +1,7 @@
+backtesting>=0.3.3
+yfinance>=0.2.40
+pandas>=2.0.0
+numpy>=1.24.0
+matplotlib>=3.7.0
+bokeh>=3.0.0
+akshare>=1.12.0
