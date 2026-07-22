@@ -138,17 +138,23 @@ def _load_akshare(symbol: str, start: str, end: str) -> pd.DataFrame:
 
     print(f"[数据] 正在从 AkShare 下载 {symbol}（{start} ~ {end}）...")
 
+    from src.net import call_with_retry
     try:
-        raw = ak.fund_etf_hist_em(
-            symbol=symbol,
-            period="daily",
-            start_date=start_ak,
-            end_date=end_ak,
-            adjust="qfq",   # 前复权（Forward Adjusted）：使历史价格与当前可比
+        raw = call_with_retry(
+            lambda: ak.fund_etf_hist_em(
+                symbol=symbol,
+                period="daily",
+                start_date=start_ak,
+                end_date=end_ak,
+                adjust="qfq",   # 前复权（Forward Adjusted）：使历史价格与当前可比
+            ),
+            what=f"下载 {symbol} 行情",
         )
     except Exception as e:
         print(f"[错误] AkShare 下载失败：{e}", file=sys.stderr)
-        print("[提示] 确认：1) ETF代码正确（6位数字）  2) 网络正常  3) akshare 版本最新", file=sys.stderr)
+        print("[提示] 确认：1) ETF代码正确（6位数字）  2) 网络/代理正常"
+              "（本地代理如 Clash 未开启会导致连接失败）  3) akshare 版本最新"
+              "  4) 连接被反复断开多为东方财富限流，稍等片刻再运行即可", file=sys.stderr)
         sys.exit(1)
 
     if raw is None or raw.empty:

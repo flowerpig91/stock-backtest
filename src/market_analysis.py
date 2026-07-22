@@ -55,6 +55,8 @@ def analyze_market(df: pd.DataFrame, profile: dict) -> dict:
     medium_term = _analyze_medium_term(df)
     long_term   = _analyze_long_term(df, profile)
 
+    trend = _build_trend(medium_term, long_term)
+
     return {
         "report_date":       date.today().strftime("%Y-%m-%d"),
         "data_start_date":   str(df.index[0].date()),
@@ -64,7 +66,41 @@ def analyze_market(df: pd.DataFrame, profile: dict) -> dict:
         "short_term":        short_term,
         "medium_term":       medium_term,
         "long_term":         long_term,
+        "trend":             trend,
         "timeframe_summary": _build_timeframe_summary(short_term, medium_term, long_term),
+    }
+
+
+# ─────────────────── 趋势状态综合（趋势 ≠ 估值）────────────────────
+# 重要：趋势只回答"当前价格结构是强是弱"，不代表"便宜或贵"，
+# 也不单独代表长期投资价值。价格站上 MA250 只说明趋势健康，
+# 不等于此刻是低风险的长期买点——那是估值维度的职责。
+
+def _build_trend(medium: dict, long_t: dict) -> dict:
+    """把中期/长期均线结构综合为单一"趋势状态"标签与 0~100 分。"""
+    above_ma250 = long_t.get("above_ma250")
+    med_label = medium.get("label", "")
+
+    if above_ma250 is True and med_label in ("上升趋势",):
+        label, score = "偏强", 78
+    elif above_ma250 is True and med_label in ("趋势偏强",):
+        label, score = "中性偏强", 70
+    elif above_ma250 is True:
+        label, score = "中性偏强", 65
+    elif above_ma250 is None:
+        label, score = "数据不足", 55
+    elif med_label in ("震荡偏强",):
+        label, score = "中性", 52
+    elif med_label in ("趋势受阻",):
+        label, score = "偏弱", 40
+    else:
+        label, score = "偏弱", 38
+
+    return {
+        "label":     label,       # 偏强 / 中性偏强 / 中性 / 偏弱 / 数据不足
+        "score_100": score,
+        "above_ma250": above_ma250,
+        "note": "趋势反映价格结构强弱，不代表估值高低，也不单独等于长期配置价值。",
     }
 
 
@@ -119,7 +155,16 @@ def _analyze_short_term(df: pd.DataFrame, profile: dict) -> dict:
         mom_label = "涨幅过快"
 
     # ── 波动率评分（0/1/2）──
-    if vol_pct <= profile["vol_normal_max"]:
+    # 面向长期投资者的三档口径（避免把宽基 ETF 的正常波动误判为"偏高"）：
+    #   < vol_low(默认20%)  → 低波动
+    #   ≤ vol_normal_max    → 正常
+    #   ≤ vol_high          → 偏高
+    #   >  vol_high         → 异常高
+    vol_low = profile.get("vol_low", 20)
+    if vol_pct < vol_low:
+        vol_score = 0
+        vol_label = "低波动"
+    elif vol_pct <= profile["vol_normal_max"]:
         vol_score = 0
         vol_label = "正常"
     elif vol_pct <= profile["vol_high"]:
@@ -144,6 +189,13 @@ def _analyze_short_term(df: pd.DataFrame, profile: dict) -> dict:
     # 生成人类可读的说明
     detail = _short_detail(rsi, rsi_label, ret_20d, mom_label, vol_pct, profile)
 
+    # 情绪维度 0~100 分（越高 = 情绪越平稳，越适合从容布局；越低 = 越过热）
+    # total 越大越过热 → 分越低；超卖（RSI 冷静）额外加分（更好的布局机会）
+    score_100 = int(round(85 - total * 9))           # total 0→85, 6→31
+    if rsi <= profile["rsi_cool"]:
+        score_100 = min(90, score_100 + 8)           # 超卖是长期投资者的机会
+    score_100 = max(20, min(90, score_100))
+
     return {
         "risk_level":    risk_level,   # 低 / 中 / 高
         "emotion":       emotion,      # 冷静 / 正常 / 偏热 / 极度过热
@@ -154,6 +206,7 @@ def _analyze_short_term(df: pd.DataFrame, profile: dict) -> dict:
         "vol_pct":       round(vol_pct, 1),
         "vol_label":     vol_label,
         "score":         total,
+        "score_100":     score_100,
         "detail":        detail,
     }
 

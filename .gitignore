@@ -1,2 +1,5 @@
 reports/*
 data/*
+monitor_data/*
+__pycache__/
+*.pyc

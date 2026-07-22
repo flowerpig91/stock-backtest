@@ -63,8 +63,10 @@ ASSET_TYPE_CONFIGS: dict[str, dict] = {
         "rsi_hot": 73,
         "rsi_extreme": 80,
         "return_20d_hot": 9,
-        "vol_normal_max": 18,
-        "vol_high": 30,
+        # 宽基口径（面向长期投资者）：<20% 低波动，20~30% 正常，>30% 高波动
+        "vol_low": 20,
+        "vol_normal_max": 30,
+        "vol_high": 45,
         "ma120_dev_high": 16,
         "min_healthy_annual": 7,
     },
@@ -144,8 +146,10 @@ ASSET_TYPE_CONFIGS: dict[str, dict] = {
         "rsi_hot": 73,
         "rsi_extreme": 82,
         "return_20d_hot": 14,
-        "vol_normal_max": 22,
-        "vol_high": 40,
+        # 宽基口径：<20% 低波动，20~30% 正常，>30% 高波动
+        "vol_low": 20,
+        "vol_normal_max": 30,
+        "vol_high": 48,
         "ma120_dev_high": 22,
         "min_healthy_annual": 5,
     },
@@ -330,6 +334,11 @@ ASSET_PROFILES: dict[str, dict] = {
     "513050": {"type": "cn_internet_etf"},  # 易方达中概互联ETF（QDII）
     "513180": {"type": "cn_internet_etf"},  # 沪港深互联网ETF
     "159605": {"type": "cn_internet_etf"},  # 华夏恒生互联网ETF
+
+    # ── A股上市的海外指数 QDII-ETF（数据走 akshare，风险画像沿用美股宽基/成长）──
+    "513650": {"type": "us_broad_etf",  "data_source": "akshare", "market": "cn"},  # 标普500 QDII（南方）
+    "513500": {"type": "us_broad_etf",  "data_source": "akshare", "market": "cn"},  # 标普500 QDII（博时）
+    "513100": {"type": "us_growth_etf", "data_source": "akshare", "market": "cn"},  # 纳指100 QDII
 
     # ── A股行业 ───────────────────────────────────────────────────
     "512880": {"type": "cn_sector_etf"},  # 国泰中证全指证券ETF

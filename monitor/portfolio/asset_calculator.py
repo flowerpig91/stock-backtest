@@ -1,0 +1,126 @@
+"""
+实时资产计算：给定价格，算每只 ETF 的市值/盈亏/收益率，以及账户总览。
+
+价格来源解耦：核心函数接收一个 {code: price} 字典（便于离线测试），
+需要实时价时用 live_prices() 复用上一轮的 fetch.get_realtime_snapshot（Phase 2 会
+把行情正式接进来）。资产计算只依赖“价格 + 持仓 + 现金”，不关心价格怎么来的。
+"""
+from __future__ import annotations
+
+from datetime import date as _date
+
+from monitor import database as db
+from monitor.database.models import PortfolioSnapshot
+
+
+def calculate(prices: dict[str, float]) -> dict:
+    """
+    计算完整资产画像。
+
+    Returns:
+        {
+          "positions": [ {code, name, shares, avg_cost, price, market_value,
+                          profit_loss, profit_rate}, ... ],
+          "stock_value", "cash", "total_asset",
+          "position_ratio",           # 股票仓位占比 0~1
+          "total_cost", "total_profit_loss", "total_profit_rate",
+          "missing_prices": [codes 缺价的],
+        }
+    """
+    positions = db.get_positions(nonzero=True)
+    info = {e.code: e for e in db.all_etf_info()}
+
+    rows = []
+    stock_value = 0.0
+    total_cost = 0.0
+    missing = []
+
+    for pos in positions:
+        price = prices.get(pos.code)
+        if price is None:
+            missing.append(pos.code)
+            price = pos.avg_cost  # 缺价时按成本估值，避免整体崩掉
+        mv = pos.market_value(price)
+        cost_val = pos.shares * pos.avg_cost
+        stock_value += mv
+        total_cost += cost_val
+        rows.append({
+            "code": pos.code,
+            "name": info[pos.code].name if pos.code in info else pos.code,
+            "shares": pos.shares,
+            "avg_cost": round(pos.avg_cost, 4),
+            "price": round(price, 4),
+            "market_value": round(mv, 2),
+            "profit_loss": round(pos.profit_loss(price), 2),
+            "profit_rate": round(pos.profit_rate(price), 4),
+        })
+
+    cash = db.get_cash()
+    total = stock_value + cash
+    total_pl = stock_value - total_cost
+
+    return {
+        "positions": rows,
+        "stock_value": round(stock_value, 2),
+        "cash": round(cash, 2),
+        "total_asset": round(total, 2),
+        "position_ratio": round(stock_value / total, 4) if total > 0 else 0.0,
+        "total_cost": round(total_cost, 2),
+        "total_profit_loss": round(total_pl, 2),
+        "total_profit_rate": round(total_pl / total_cost, 4) if total_cost > 0 else 0.0,
+        "missing_prices": missing,
+    }
+
+
+def live_prices(codes: list[str]) -> dict[str, float]:
+    """用实时快照取价（复用上一轮 fetch）。取不到的代码不在返回里。"""
+    from monitor.fetch import get_realtime_snapshot
+    snap = get_realtime_snapshot(codes)
+    return {c: v["price"] for c, v in snap.items() if v.get("price") is not None}
+
+
+def snapshot(prices: dict[str, float], date: str | None = None) -> dict:
+    """算一次资产画像并写入 portfolio_snapshots（每日快照），返回画像。"""
+    a = calculate(prices)
+    db.insert_snapshot(PortfolioSnapshot(
+        date=date or _date.today().strftime("%Y-%m-%d"),
+        total_asset=a["total_asset"], stock_value=a["stock_value"], cash=a["cash"],
+        position_ratio=a["position_ratio"], profit_loss=a["total_profit_loss"],
+        profit_rate=a["total_profit_rate"]))
+    return a
+
+
+# ─────────────────────────── 文本输出 ──────────────────────────────
+
+def format_holdings(a: dict) -> str:
+    """当前持仓明细块。"""
+    lines = ["=" * 32, "当前持仓", ""]
+    if not a["positions"]:
+        lines.append("（暂无持仓）")
+    for p in a["positions"]:
+        sign = "+" if p["profit_rate"] >= 0 else ""
+        lines += [
+            f"{p['code']} {p['name']}",
+            f"持仓：{p['shares']:,.0f} 份",
+            f"成本：{p['avg_cost']:.4f}",
+            f"现价：{p['price']:.4f}",
+            f"市值：{p['market_value']:,.2f}",
+            f"收益：{sign}{p['profit_rate']*100:.1f}%（{p['profit_loss']:+,.2f}）",
+            "",
+        ]
+    lines.append("=" * 32)
+    return "\n".join(lines)
+
+
+def format_overview(a: dict) -> str:
+    """资产总览块。"""
+    ratio = a["position_ratio"] * 100
+    cash_ratio = 100 - ratio
+    return "\n".join([
+        "=" * 32, "资产总览", "",
+        f"总资产  ：{a['total_asset']:,.2f}",
+        f"股票市值：{a['stock_value']:,.2f}（{ratio:.1f}%）",
+        f"现金    ：{a['cash']:,.2f}（{cash_ratio:.1f}%）",
+        f"浮动盈亏：{a['total_profit_loss']:+,.2f}（{a['total_profit_rate']*100:+.1f}%）",
+        "=" * 32,
+    ])

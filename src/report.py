@@ -1,19 +1,21 @@
 """
-报告生成模块（多周期 · 资产感知版）
+报告生成模块（5 维 · 长期配置助手版）
 
-报告结构：
-  ① 报告头         ：资产名称、类型、时间信息、当前价格
-  ② 多周期视图     ：短期 / 中期 / 长期三行汇总表
-  ③ 风险评估       ：短期风险 + 长期风险（两个维度，分别说明）
-  ④ 持仓者建议     ：已持有该资产的人该怎么做
-  ⑤ 空仓者建议     ：还没有仓位想入场的人该怎么做
-  ⑥ 长期逻辑       ：ETF主题 · 驱动力 · 结论 · 风险
-  ⑦ 回测参考       ：辅助数据，不再是核心
+报告结构（面向长期 ETF 投资者）：
+  ① 报告头 + 综合结论    ：综合评分、投资状态、5 维定性一览
+  ② 估值状态（最重要）    ：PE / PB / 股债收益差 分位
+  ③ 市场情绪              ：RSI / 短期动量 / 波动率
+  ④ 趋势状态              ：价格结构强弱（明确声明"趋势 ≠ 估值"）
+  ⑤ 长期基本面逻辑        ：主题 · 驱动力 · 结论 · 风险
+  ⑥ 历史风险 + 压力测试   ：最大回撤、恢复时间、不同熊市情景下的账户浮亏
+  ⑦ 定投回测              ：长期投资者的核心回测（优先级高于择时）
+  ⑧ 投资建议              ：按投资者类型（定投 / 已有仓位 / 空仓）分层
+  ⑨ 择时策略回测（可选）  ：均线策略，仅作辅助参考
 
 设计原则：
-  - 读起来像"投资顾问分析报告"，不像"量化交易信号"
-  - 持仓者和空仓者看到不同的建议（场景区分是核心）
-  - 短期过热 ≠ 建议减仓（这是最重要的修正）
+  - 估值 > 趋势：不再把"站上年线"当作"长期低风险"
+  - 语言非绝对化：给状态与倾向，不给"积极建仓"式命令
+  - 让投资者理解风险（回撤/浮亏），而不是只看收益
 """
 
 from datetime import datetime
@@ -24,145 +26,159 @@ from config import REPORTS_DIR
 
 # ─────────────────────────── 终端输出 ──────────────────────────────
 
-def print_risk_report(
-    ticker:  str,
-    market:  dict,
-    advice:  dict,
-    logic:   dict,
-    backtest: dict | None = None,
-) -> None:
-    W    = 60
-    sep  = "═" * W
-    line = "─" * W
+def print_report(analysis: dict, sma_backtest: dict | None = None) -> None:
+    m   = analysis["market"]
+    sc  = analysis["scoring"]
+    W, sep, line = 62, "═" * 62, "─" * 62
 
     print(f"\n{sep}")
-    print(f"  {ticker} — ETF 风险分析报告   [{market['asset_type_display']}]")
-    print(f"  报告生成：{market['report_date']}")
-    print(f"  数据区间：{market['data_start_date']} ~ {market['data_end_date']}")
-    print(f"  当前价格：${market['current_price']:.2f}")
+    print(f"  {analysis['ticker']} — ETF 长期配置分析   [{m['asset_type_display']}]")
+    print(f"  报告生成：{m['report_date']}   数据区间：{m['data_start_date']} ~ {m['data_end_date']}")
+    print(f"  当前价格：{m['current_price']}")
     print(sep)
 
-    # ── ① 多周期视图 ──
-    _section("多周期市场视图", line)
-    _print_timeframe_table(market["timeframe_summary"])
+    # ① 综合结论
+    _section("综合结论", line)
+    dims = sc["dimensions"]
+    print(f"  综合评分：{sc['composite']} / 100     投资状态：{sc['state']}")
+    print(f"  长期配置价值：{dims['allocation_value']}")
+    print()
+    print(f"  {'维度':<14}{'评价':<12}得分")
+    print(f"  {'─'*12}  {'─'*10}  {'─'*4}")
+    _dim_row("估值状态",       dims["valuation"], sc["sub_scores"]["valuation"], sc["valuation_available"])
+    _dim_row("趋势状态",       dims["trend"],     sc["sub_scores"]["trend"])
+    _dim_row("市场情绪",       dims["sentiment"], sc["sub_scores"]["sentiment"])
+    _dim_row("长期基本面",     dims["long_term"], sc["sub_scores"]["long_term"])
+    _dim_row("历史风险",       dims["risk"],      sc["sub_scores"]["risk"])
 
-    # ── ② 风险评估 ──
-    _section("风险评估", line)
-    _print_risk(market, advice, ticker)
+    # ② 估值
+    _section("① 估值状态（最重要）", line)
+    _print_valuation(analysis["valuation"])
 
-    # ── ③ 持仓者建议 ──
-    _section("持仓者建议（已持有该资产）", line)
-    _print_advice_block(advice["holder"])
+    # ③ 情绪
+    _section("② 市场情绪", line)
+    st = m["short_term"]
+    print(f"  情绪评价：{st['emotion']}")
+    print(f"  {st['detail']}")
 
-    # ── ④ 空仓者建议 ──
-    _section("空仓者建议（尚未持有）", line)
-    _print_advice_block(advice["empty"])
+    # ④ 趋势
+    _section("③ 趋势状态", line)
+    tr = m["trend"]
+    print(f"  趋势评价：{tr['label']}")
+    print(f"  {m['long_term']['detail']}")
+    print(f"  注：{tr['note']}")
 
-    # ── ⑤ 长期逻辑 ──
-    _section("长期投资逻辑", line)
-    _print_logic(logic)
+    # ⑤ 长期逻辑
+    _section("④ 长期基本面逻辑", line)
+    _print_logic(analysis["logic"])
 
-    # ── ⑥ 回测参考（可选） ──
-    if backtest:
-        _section("回测参考（均线策略 · 辅助数据）", line)
-        _print_backtest(backtest)
+    # ⑥ 历史风险 + 压力测试
+    _section("⑤ 历史风险与压力测试", line)
+    _print_drawdown(analysis["drawdown"])
+
+    # ⑦ 定投回测
+    if analysis.get("dca"):
+        _section("⑥ 定投回测（长期投资者核心）", line)
+        _print_dca(analysis["dca"])
+
+    # ⑧ 投资建议
+    _section("⑦ 投资建议（按投资者类型）", line)
+    _print_advice(analysis["advice"])
+
+    # ⑨ 择时策略回测（辅助）
+    if sma_backtest:
+        _section("⑧ 择时策略回测（均线 · 辅助参考）", line)
+        _print_sma(sma_backtest)
 
     print(f"\n{sep}\n")
 
 
-def _print_timeframe_table(summary: list[dict]) -> None:
-    """打印三行多周期汇总表"""
-    labels = {"低": "低", "中": "中", "高": "高", "—": "—"}
-    print(f"  {'周期':<14}  {'关注点':<8}  {'状态':<10}  {'风险':<4}  说明")
-    print(f"  {'─'*14}  {'─'*8}  {'─'*10}  {'─'*4}  {'─'*24}")
-    for row in summary:
-        print(f"  {row['period']:<14}  {row['focus']:<8}  {row['label']:<10}  "
-              f"{labels.get(row['risk'], row['risk']):<4}  {row['detail']}")
+def _dim_row(name: str, label: str, score: int, available: bool = True) -> None:
+    suffix = "" if available else "  (数据缺失·权重已分摊)"
+    print(f"  {name:<12}  {label:<10}  {score:>3}{suffix}")
 
 
-def _print_risk(market: dict, advice: dict, ticker: str) -> None:
-    st = market["short_term"]
-    lt = market["long_term"]
-
-    # 短期风险
-    short_icon = {"低": "✓", "中": "△", "高": "✕"}.get(advice["short_risk"], "?")
-    long_icon  = {"低": "✓", "中": "△", "高": "✕"}.get(advice["long_risk"],  "?")
-
-    print(f"  短期风险（追高风险）：{short_icon} {advice['short_risk']}")
-    print(f"    {st['detail']}")
-    print()
-    print(f"  长期风险（趋势风险）：{long_icon} {advice['long_risk']}")
-    print(f"    {lt['detail']}")
-
-    # 特殊资产风险提示（如政策周期影响导致历史指标失真）
-    if lt.get("risk_note"):
-        print()
-        print(f"  [特别提示] {lt['risk_note']}")
-
-    # 组合解读
-    combo = (advice["long_risk"], advice["short_risk"])
-    interp = _risk_combo_interpretation(combo, ticker, market["asset_type_display"])
-    if interp:
-        print(f"\n  [综合解读] {interp}")
-
-    # 赔率框架（深度折价资产）
-    if advice.get("value_framing_note"):
-        print(f"\n  [赔率视角] {advice['value_framing_note']}")
-
-
-def _risk_combo_interpretation(combo: tuple, ticker: str, type_name: str) -> str:
-    """用一句话解释短期+长期风险组合的含义"""
-    mapping = {
-        ("低", "低"):  "长期结构健康，短期情绪平稳，是难得的理想状态。",
-        ("低", "中"):  "长期逻辑完整，短期稍有热度。持仓者无需担心，空仓者分批入场。",
-        ("低", "高"):  f"这是'{type_name}在热市中的典型形态'：长期好资产 + 短期追高风险。\n"
-                       "  → 持仓者：继续持有，不必减仓。\n"
-                       "  → 空仓者：等待回调，不追高。",
-        ("中", "低"):  "长期趋势略有压力，但短期情绪冷静，可小仓位观察。",
-        ("中", "中"):  "长期和短期均处于中等状态，维持现有计划，不必急于操作。",
-        ("中", "高"):  "中等长期风险叠加短期过热，性价比较低，空仓者等待更好机会。",
-        ("高", "低"):  "警示：长期趋势受损是核心问题，需重新评估配置比例。",
-        ("高", "中"):  "双重风险信号，持仓者应考虑降低配置。",
-        ("高", "高"):  "综合风险最高，建议大幅降低敞口或观望。",
-    }
-    return mapping.get(combo, "")
-
-
-def _print_advice_block(block: dict) -> None:
-    print(f"  结论：{block['conclusion']}")
-    print()
-    for action in block["actions"]:
-        print(f"  · {action}")
-    print()
-    print(f"  [定投] {block['dca']}")
+def _print_valuation(v: dict) -> None:
+    if not v.get("available"):
+        print("  估值数据：暂不可用")
+        print(f"  说明：{v['note']}")
+        return
+    print(f"  估值评价：{v['rating']}    （数据源：{v['source']}，指数：{v['index_name']}）")
+    if v.get("pe"):
+        pe = v["pe"]
+        print(f"  PE  ：当前 {pe['current']}   10年区间 {pe['min']}~{pe['max']}   历史百分位 {pe['percentile']}%")
+    if v.get("pb"):
+        pb = v["pb"]
+        print(f"  PB  ：当前 {pb['current']}   10年区间 {pb['min']}~{pb['max']}   历史百分位 {pb['percentile']}%")
+    if v.get("yield_gap"):
+        yg = v["yield_gap"]
+        print(f"  股债收益差：当前 {yg['current']}   便宜度百分位 {yg['percentile']}%（越高越便宜）")
 
 
 def _print_logic(logic: dict) -> None:
-    print(f"  名称    ：{logic['name']}")
-    print(f"  主题    ：{logic['theme']}")
-    print()
-    print(f"  核心驱动：")
+    print(f"  名称：{logic['name']}    主题：{logic['theme']}")
+    print(f"  长期结论：{logic['conclusion']}")
+    if logic.get("risk_note"):
+        print(f"  [特别提示] {logic['risk_note']}")
+    print("  核心驱动：")
     for d in logic["drivers"][:3]:
         print(f"    · {d}")
-    print()
-    print(f"  长期结论：{logic['conclusion']}")
-    print()
-    print(f"  主要风险：")
+    print("  主要风险：")
     for r in logic["key_risks"][:3]:
         print(f"    ! {r}")
 
 
-def _print_backtest(bt: dict) -> None:
+def _print_drawdown(dd: dict) -> None:
+    mdd = dd["max_drawdown"]
+    rec = (f"{mdd['recover_months']} 个月" if mdd["recovered"]
+           else f"尚未恢复（已 {mdd['recover_months']} 个月）")
+    print(f"  历史最大回撤：{mdd['pct']}%")
+    print(f"    发生：{mdd['peak_date']} → 见底 {mdd['trough_date']}   恢复用时：{rec}")
+    print(f"  当前距历史高点：{dd['current_dd_pct']}%")
+    if dd["top_drawdowns"]:
+        print("  历史典型深跌：")
+        for e in dd["top_drawdowns"]:
+            rm = f"{e['recover_months']}个月恢复" if e["recover_months"] is not None else "尚未恢复"
+            print(f"    · {e['pct']}%  （{e['peak_date']} → {e['trough_date']}，{rm}）")
+    print(f"\n  压力测试（示例本金 {dd['initial_capital']:,.0f}）：")
+    for s in dd["stress_test"]:
+        print(f"    {s['name']:<12} {s['drop_pct']:>6}%   剩余 {s['remaining']:,.0f}   [{s['kind']}]")
+
+
+def _print_dca(dca: dict) -> None:
+    if dca.get("error"):
+        print(f"  定投回测不可用：{dca['error']}")
+        return
+    print(f"  {dca['start']} ~ {dca['end']}   {dca['frequency']}投入 {dca['amount']:,.0f}")
+    print(f"    累计投入：{dca['total_invested']:,.0f}   （共 {dca['num_contributions']} 期）")
+    print(f"    当前资产：{dca['final_value']:,.0f}")
+    print(f"    收益率  ：{dca['return_pct']:+.1f}%   年化(近似)：{dca['annual_return_pct']:+.1f}%")
+    print(f"    最大浮亏：{dca['max_paper_loss_pct']:+.1f}%"
+          + (f"（{dca['max_paper_loss_date']}）" if dca['max_paper_loss_date'] else ""))
+    print(f"    最长亏损周期：{dca['longest_underwater_months']} 个月")
+
+
+def _print_advice(a: dict) -> None:
+    print(f"  当前状态：{a['state']}（综合 {a['composite']} 分）")
+    print()
+    for key, who in (("dca", "长期定投者"), ("holder", "已有仓位者"), ("empty", "空仓者")):
+        b = a[key]
+        print(f"  【{who}】{b['stance']}")
+        print(f"     {b['detail']}")
+    if a.get("valuation_note"):
+        print(f"\n  [估值提示] {a['valuation_note']}")
+    print(f"\n  [纪律] {a['discipline_note']}")
+
+
+def _print_sma(bt: dict) -> None:
     diff = bt["return_pct"] - bt["buy_hold_return_pct"]
     vs   = f"超额 {diff:+.1f}%" if diff >= 0 else f"落后 {diff:.1f}%"
-    print(f"  区间        ：{bt['start']} ~ {bt['end']}")
-    print(f"  均线策略    ：{bt['return_pct']:+.1f}%（年化 {bt['annual_return_pct']:+.1f}%）")
-    print(f"  买入持有    ：{bt['buy_hold_return_pct']:+.1f}% → 策略{vs}")
-    print(f"  最大回撤    ：{bt['max_drawdown_pct']:.1f}%")
-    if diff < -50:
-        print()
-        print("  [解读] 均线策略大幅跑输买入持有，说明此资产更适合长期持有策略。")
-        print("         频繁进出不仅损耗收益，还增加操作难度。")
+    print(f"  区间：{bt['start']} ~ {bt['end']}")
+    print(f"  均线策略：{bt['return_pct']:+.1f}%（年化 {bt['annual_return_pct']:+.1f}%）"
+          f"  买入持有：{bt['buy_hold_return_pct']:+.1f}% → {vs}")
+    print(f"  最大回撤：{bt['max_drawdown_pct']:.1f}%   交易次数：{bt['num_trades']}")
+    if diff < -30:
+        print("  [解读] 择时策略跑输买入持有，长期投资者更宜坚持定投/持有，而非频繁进出。")
 
 
 def _section(title: str, line: str) -> None:
@@ -173,192 +189,231 @@ def _section(title: str, line: str) -> None:
 
 # ─────────────────────────── Markdown 报告 ─────────────────────────
 
-def save_risk_report_markdown(
-    ticker:  str,
-    market:  dict,
-    advice:  dict,
-    logic:   dict,
-    backtest: dict | None = None,
-) -> Path:
-    """生成 Markdown 风险分析报告。输出路径：reports/{ticker}_risk_report.md"""
+def save_report_markdown(analysis: dict, sma_backtest: dict | None = None) -> Path:
+    """生成 Markdown 报告：reports/{ticker}_report.md"""
+    m   = analysis["market"]
+    sc  = analysis["scoring"]
+    v   = analysis["valuation"]
+    dd  = analysis["drawdown"]
+    lg  = analysis["logic"]
+    ad  = analysis["advice"]
+    dca = analysis.get("dca")
+    now = f"{m['report_date']} {datetime.now().strftime('%H:%M')}"
+    dims = sc["dimensions"]
 
-    now      = f"{market['report_date']} {datetime.now().strftime('%H:%M')}"
-    st       = market["short_term"]
-    lt       = market["long_term"]
-    mt       = market["medium_term"]
-    summary  = market["timeframe_summary"]
+    dim_rows = "\n".join([
+        _md_dim("估值状态",   dims["valuation"], sc["sub_scores"]["valuation"], sc["valuation_available"]),
+        _md_dim("趋势状态",   dims["trend"],     sc["sub_scores"]["trend"]),
+        _md_dim("市场情绪",   dims["sentiment"], sc["sub_scores"]["sentiment"]),
+        _md_dim("长期基本面", dims["long_term"], sc["sub_scores"]["long_term"]),
+        _md_dim("历史风险",   dims["risk"],      sc["sub_scores"]["risk"]),
+    ])
 
-    # 多周期表格
-    tf_rows = "\n".join(
-        f"| {r['period']} | {r['focus']} | {r['label']} | {r['risk']} | {r['detail']} |"
-        for r in summary
-    )
-
-    # 持仓者/空仓者建议
-    holder_actions = "\n".join(f"- {a}" for a in advice["holder"]["actions"])
-    empty_actions  = "\n".join(f"- {a}" for a in advice["empty"]["actions"])
-
-    # 驱动力 & 风险
-    drivers_md = "\n".join(f"- {d}" for d in logic["drivers"])
-    risks_md   = "\n".join(f"- {r}" for r in logic["key_risks"])
-
-    # 回测部分（可选）
-    backtest_section = ""
-    if backtest:
-        diff = backtest["return_pct"] - backtest["buy_hold_return_pct"]
-        vs   = f"超额 {diff:+.1f}%" if diff >= 0 else f"落后 {diff:.1f}%"
-        backtest_section = f"""
----
-
-## 回测参考（辅助数据）
-
-> 以下为 SMA20/60 均线策略回测，仅作参考，非核心分析内容。
-
-| 指标 | 数值 |
-|------|------|
-| 回测区间 | {backtest['start']} ~ {backtest['end']} |
-| 策略总收益 | {backtest['return_pct']:+.1f}% |
-| 买入持有收益 | {backtest['buy_hold_return_pct']:+.1f}% |
-| 策略 vs 持有 | **{vs}** |
-| 最大回撤 | {backtest['max_drawdown_pct']:.1f}% |
-| 交易次数 | {backtest['num_trades']} 次 |
-"""
-
-    # 特殊资产风险提示与赔率框架
-    risk_note_section = ""
-    if lt.get("risk_note"):
-        risk_note_section = f"\n> **特别提示**：{lt['risk_note']}\n"
-    value_framing_section = ""
-    if advice.get("value_framing_note"):
-        value_framing_section = f"\n> **赔率视角**：{advice['value_framing_note']}\n"
-
-    # 长期风险细节
-    lt_ma = f"${lt['ma250']}" if lt['ma250'] else "数据不足"
-    lt_above = "是 ✓" if lt['above_ma250'] else ("否 ✕" if lt['above_ma250'] is False else "数据不足")
+    drivers_md = "\n".join(f"- {d}" for d in lg["drivers"])
+    risks_md   = "\n".join(f"- {r}" for r in lg["key_risks"])
 
     content = f"""\
-# {ticker} — ETF 风险分析报告
+# {analysis['ticker']} — ETF 长期配置分析报告
 
-> **报告生成时间**：{now}
-> **数据区间**：{market['data_start_date']} ~ {market['data_end_date']}
-> **资产类型**：{market['asset_type_display']}
-> **当前价格**（截至数据日）：${market['current_price']:.2f}
-
----
-
-## 多周期市场视图
-
-| 周期 | 关注点 | 状态 | 风险 | 说明 |
-|------|--------|------|------|------|
-{tf_rows}
+> **报告生成**：{now}
+> **数据区间**：{m['data_start_date']} ~ {m['data_end_date']}
+> **资产类型**：{m['asset_type_display']}
+> **当前价格**：{m['current_price']}
 
 ---
 
-## 风险评估
+## 综合结论
 
-### 短期风险（追高风险）：**{advice['short_risk']}**
+| 项目 | 结果 |
+|------|------|
+| **综合评分** | **{sc['composite']} / 100** |
+| **投资状态** | {sc['state']} |
+| **长期配置价值** | {dims['allocation_value']} |
 
-> 短期风险衡量"现在是否适合立即追入"，高风险 ≠ 要减仓。
+| 维度 | 评价 | 得分 |
+|------|------|------|
+{dim_rows}
 
-{st['detail']}
+> 评分口径：分越高 = 当前越适合长期投入。估值权重最高（0.30）；
+> 若估值数据缺失，其权重会自动分摊到其余维度。
+
+---
+
+## ① 估值状态（最重要）
+
+{_md_valuation(v)}
+
+---
+
+## ② 市场情绪
+
+- **情绪评价**：{m['short_term']['emotion']}
+- {m['short_term']['detail']}
 
 | 指标 | 数值 | 状态 |
 |------|------|------|
-| RSI（14日） | {st['rsi']} | {st['rsi_label']} |
-| 20日涨跌幅 | {st['return_20d_pct']:+.1f}% | {st['mom_label']} |
-| 20日年化波动率 | {st['vol_pct']:.1f}% | {st['vol_label']} |
-
-### 长期风险（趋势风险）：**{advice['long_risk']}**
-
-> 长期风险衡量"该资产的长期结构是否完整"，高风险才需要考虑减仓。
-
-{lt['detail']}
-{risk_note_section}{value_framing_section}
-
-| 指标 | 数值 |
-|------|------|
-| 价格站上MA250（年线） | {lt_above} |
-| MA250年线价格 | {lt_ma} |
-| 偏离MA250 | {lt['ma250_dev_pct']:+.1f}% |
-| 历史年化收益 | {lt['annual_ret_pct']:+.1f}% |
-| 历史最大回撤 | {lt['max_drawdown_pct']:.1f}% |
-| 当前距历史高点 | {lt['current_dd_from_ath_pct']:.1f}% |
+| RSI(14) | {m['short_term']['rsi']} | {m['short_term']['rsi_label']} |
+| 20日涨跌幅 | {m['short_term']['return_20d_pct']:+.1f}% | {m['short_term']['mom_label']} |
+| 20日年化波动率 | {m['short_term']['vol_pct']:.1f}% | {m['short_term']['vol_label']} |
 
 ---
 
-## 持仓者建议（已持有该资产）
+## ③ 趋势状态
 
-### 结论：{advice['holder']['conclusion']}
+- **趋势评价**：{m['trend']['label']}
+- {m['long_term']['detail']}
 
-{holder_actions}
-
-**定投建议**：{advice['holder']['dca']}
-
----
-
-## 空仓者建议（尚未持有该资产）
-
-### 结论：{advice['empty']['conclusion']}
-
-{empty_actions}
-
-**定投建议**：{advice['empty']['dca']}
+> {m['trend']['note']}
 
 ---
 
-## 长期投资逻辑
+## ④ 长期基本面逻辑
 
-**{logic['name']}**
-主题：{logic['theme']}
+**{lg['name']}** ｜ 主题：{lg['theme']}
 
-{logic.get('description', '')}
+{lg.get('description', '')}
 
-### 核心驱动力
-
+**核心驱动力**
 {drivers_md}
 
-### 长期逻辑
+**长期逻辑**
 
-{logic['long_term_thesis']}
+{lg['long_term_thesis']}
 
-### 长期结论
-
-> **{logic['conclusion']}**
-
-### 主要风险
-
+> **长期结论**：{lg['conclusion']}
+{_md_risk_note(lg)}
+**主要风险**
 {risks_md}
 
-### 适合人群
-
-{logic.get('suitable_for', '请根据个人风险偏好判断')}
+**适合人群**：{lg.get('suitable_for', '请根据个人风险偏好判断')}
 
 ---
 
-## 量化健康指标
+## ⑤ 历史风险与压力测试
 
-| 指标 | 数值 |
-|------|------|
-| 数据年限 | {logic['quant_check']['data_years']} 年 |
-| 历史年化收益 | {logic['quant_check']['annual_return_pct']:+.1f}% |
-| 历史最大回撤 | {logic['quant_check']['max_drawdown_pct']:.1f}% |
-| 过去1年收益 | {logic['quant_check']['return_1y_pct']:+.1f}% |
-| 价格站上年线(MA250) | {'是' if logic['quant_check']['above_ma250'] else '否'} |
-| 趋势健康度 | {logic['quant_check']['trend_health']} |
-{backtest_section}
+{_md_drawdown(dd)}
+
+---
+
+{_md_dca(dca)}
+
+## ⑦ 投资建议（按投资者类型）
+
+**当前状态：{ad['state']}（综合 {ad['composite']} 分）**
+
+| 投资者类型 | 建议 | 说明 |
+|-----------|------|------|
+| 长期定投者 | {ad['dca']['stance']} | {ad['dca']['detail']} |
+| 已有仓位者 | {ad['holder']['stance']} | {ad['holder']['detail']} |
+| 空仓者 | {ad['empty']['stance']} | {ad['empty']['detail']} |
+{_md_valuation_note(ad)}
+> **纪律提醒**：{ad['discipline_note']}
+
+{_md_sma(sma_backtest)}
 ---
 
 *本报告基于历史数据统计分析，不构成投资建议。长期投资有风险，请结合个人情况理性决策。*
 """
 
-    md_path = REPORTS_DIR / f"{ticker}_risk_report.md"
+    md_path = REPORTS_DIR / f"{analysis['ticker']}_report.md"
     md_path.write_text(content, encoding="utf-8")
-    print(f"[报告] Markdown 风险报告已保存：{md_path}")
+    print(f"[报告] Markdown 报告已保存：{md_path}")
     return md_path
 
 
-# ──────────────────────────── 工具 ─────────────────────────────────
+# ─────────────────────── Markdown 局部渲染 ─────────────────────────
 
-def _bar(value: float, max_val: float, width: int = 20) -> str:
-    filled = max(0, min(round(value / max_val * width), width))
-    return "█" * filled + "░" * (width - filled)
+def _md_dim(name: str, label: str, score: int, available: bool = True) -> str:
+    note = "" if available else " （数据缺失·权重已分摊）"
+    return f"| {name} | {label}{note} | {score} |"
+
+
+def _md_valuation(v: dict) -> str:
+    if not v.get("available"):
+        return f"> 估值数据暂不可用。\n>\n> {v['note']}"
+    lines = [f"**估值评价：{v['rating']}**　（数据源：{v['source']}，指数：{v['index_name']}）", "",
+             "| 指标 | 当前 | 10年区间 | 历史百分位 |", "|------|------|---------|-----------|"]
+    if v.get("pe"):
+        pe = v["pe"]
+        lines.append(f"| PE | {pe['current']} | {pe['min']} ~ {pe['max']} | {pe['percentile']}% |")
+    if v.get("pb"):
+        pb = v["pb"]
+        lines.append(f"| PB | {pb['current']} | {pb['min']} ~ {pb['max']} | {pb['percentile']}% |")
+    if v.get("yield_gap"):
+        yg = v["yield_gap"]
+        lines.append(f"| 股债收益差 | {yg['current']} | — | 便宜度 {yg['percentile']}% |")
+    return "\n".join(lines)
+
+
+def _md_drawdown(dd: dict) -> str:
+    mdd = dd["max_drawdown"]
+    rec = f"{mdd['recover_months']} 个月" if mdd["recovered"] else f"尚未恢复（已 {mdd['recover_months']} 个月）"
+    lines = [
+        "**历史最大回撤**", "",
+        f"- 最大跌幅：**{mdd['pct']}%**",
+        f"- 发生时间：{mdd['peak_date']} → 见底 {mdd['trough_date']}",
+        f"- 恢复用时：{rec}",
+        f"- 当前距历史高点：{dd['current_dd_pct']}%",
+    ]
+    if dd["top_drawdowns"]:
+        lines += ["", "**历史典型深跌**", ""]
+        for e in dd["top_drawdowns"]:
+            rm = f"{e['recover_months']} 个月恢复" if e["recover_months"] is not None else "尚未恢复"
+            lines.append(f"- {e['pct']}%（{e['peak_date']} → {e['trough_date']}，{rm}）")
+    lines += ["", f"**压力测试**（示例本金 {dd['initial_capital']:,.0f}）", "",
+              "| 情景 | 跌幅 | 剩余资产 | 类型 |", "|------|------|---------|------|"]
+    for s in dd["stress_test"]:
+        lines.append(f"| {s['name']} | {s['drop_pct']}% | {s['remaining']:,.0f} | {s['kind']} |")
+    return "\n".join(lines)
+
+
+def _md_dca(dca: dict | None) -> str:
+    if not dca:
+        return ""
+    if dca.get("error"):
+        return f"## ⑥ 定投回测\n\n> 定投回测不可用：{dca['error']}\n\n---\n"
+    return f"""## ⑥ 定投回测（长期投资者核心）
+
+> {dca['start']} ~ {dca['end']}，{dca['frequency']}投入 {dca['amount']:,.0f}
+
+| 指标 | 数值 |
+|------|------|
+| 累计投入 | {dca['total_invested']:,.0f}（共 {dca['num_contributions']} 期） |
+| 当前资产 | {dca['final_value']:,.0f} |
+| 收益率 | {dca['return_pct']:+.1f}% |
+| 年化收益率（近似） | {dca['annual_return_pct']:+.1f}% |
+| 最大浮亏 | {dca['max_paper_loss_pct']:+.1f}% |
+| 最长亏损周期 | {dca['longest_underwater_months']} 个月 |
+
+---
+"""
+
+
+def _md_risk_note(lg: dict) -> str:
+    return f"\n> **特别提示**：{lg['risk_note']}\n" if lg.get("risk_note") else ""
+
+
+def _md_valuation_note(ad: dict) -> str:
+    return f"\n> **估值提示**：{ad['valuation_note']}\n" if ad.get("valuation_note") else ""
+
+
+def _md_sma(bt: dict | None) -> str:
+    if not bt:
+        return ""
+    diff = bt["return_pct"] - bt["buy_hold_return_pct"]
+    vs = f"超额 {diff:+.1f}%" if diff >= 0 else f"落后 {diff:.1f}%"
+    extra = ("\n> 择时策略跑输买入持有，长期投资者更宜坚持定投/持有。" if diff < -30 else "")
+    return f"""## ⑧ 择时策略回测（均线 · 辅助参考）
+
+> 仅作参考，非核心分析内容。
+
+| 指标 | 数值 |
+|------|------|
+| 回测区间 | {bt['start']} ~ {bt['end']} |
+| 均线策略收益 | {bt['return_pct']:+.1f}%（年化 {bt['annual_return_pct']:+.1f}%） |
+| 买入持有收益 | {bt['buy_hold_return_pct']:+.1f}% |
+| 策略 vs 持有 | **{vs}** |
+| 最大回撤 | {bt['max_drawdown_pct']:.1f}% |
+| 交易次数 | {bt['num_trades']} |
+{extra}
+"""
