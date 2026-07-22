@@ -8,7 +8,7 @@
   - 今日行动摘要                        → monitor.summary
   - 历史记录（SQLite）                  → monitor.database
   - 每日扫描编排                        → monitor.scan
-  - 定时任务（APScheduler 10:00/14:30） → monitor.scheduler
+  - 定时任务（APScheduler 10:00/14:30/23:30） → monitor.scheduler
 
 设计原则：
   1. 不改动 src/ 已有分析逻辑，只复用（data_loader / range52w / asset_profiles）。

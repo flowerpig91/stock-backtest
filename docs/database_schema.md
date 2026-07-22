@@ -3,6 +3,8 @@
 配套文档：[etf_functional_spec.md](etf_functional_spec.md)（功能说明）、[etf_architecture_design.md](etf_architecture_design.md)（架构设计）。本文档是数据库的最终建表参考（SQLite，WAL 模式），字段用 `--` 行内注释说明含义，按模块分组，是**唯一权威的建表 SQL 来源**——架构设计文档里出现的表结构片段以本文档为准，如有出入以本文档为准。
 
 > **本轮变更摘要**：**无新增表、无删除表**。新增功能"长期财富规划"严格遵守"事实数据才入库，预测结果不入库"的原则，只在 `strategy_config` 补了 `wealth.return_conservative/normal/optimistic` 三条种子参数（见五、风险与策略配置），其余全部是对已有表的只读查询 + 纯函数计算，详见七、不建表的模块。表总数维持 **21 张**。
+>
+> **实现阶段的增补**：`investment_plan` 补了 `start_date` 列（原因见该表说明）。已存在的库由 `database.migrate()` 自动 `ALTER TABLE ADD COLUMN` 补齐，幂等且不改动任何已有数据；以后再加列，往 `sqlite.py` 的 `_ADDED_COLUMNS` 追加一行即可。
 
 ```sql
 PRAGMA journal_mode = WAL;
@@ -158,9 +160,12 @@ CREATE TABLE IF NOT EXISTS investment_plan (
     normal_amount REAL DEFAULT 0,         -- 常规定投金额
     boost_ratio   REAL DEFAULT 1.5,       -- 加码倍数（进入机会/极端回撤区间时使用）
     weekday       TEXT,                   -- 执行星期，如 'mon'，仅 frequency=weekly 时使用
-    status        TEXT DEFAULT 'active'   -- 计划状态（新增）：active / paused / disabled
+    status        TEXT DEFAULT 'active',  -- 计划状态：active / paused / disabled
+    start_date    TEXT                    -- 计划生效起始日，纪律统计的分母从这天起算
 );
 ```
+
+> **`start_date` 是实现阶段发现并补上的**：没有这一列时，"年初至今执行率"会把计划创建之前的周次也算进分母——6月才建的计划，1~5月每周都被记成"漏投"，执行率显示成 10% 这种毫无意义的数字。有了它，分母取 `max(统计区间起点, start_date)`，只统计计划真正生效之后的周次。`set_investment_plan()` 在 `start_date` 传 `None` 时保留原值（首次创建记为当天），避免每次改金额都把起算点悄悄推后。
 
 > **`status` 是用户手动控制的计划开关，不是系统自动写入的交易状态**——例如用户自己决定"这只标的先停一停，不删除配置，以后想恢复还能直接改回 active"（`paused`），或者"彻底不再定投这只了"（`disabled`）。这和"今日计划"里"因溢价过高建议本次暂停"是两回事：后者是**每日临时的建议文案**，由 `daily_report.py` 当天计算，不落这个字段，也不影响 `status`；`status` 只反映用户自己长期的计划安排。`disabled` 的标的不进入"今日计划"展示，也不计入投资纪律统计的分母。
 

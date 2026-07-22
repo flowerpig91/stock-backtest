@@ -45,13 +45,26 @@ def compute_52w_range(df: pd.DataFrame, ticker: str = "",
           "position_pct",    # 当前价在[low, high]中的位置 0~100
         }
     """
+    return compute_recent_range(df, days=weeks * 7, ticker=ticker, as_of=as_of)
+
+
+def compute_recent_range(df: pd.DataFrame, days: int, ticker: str = "",
+                         as_of=None) -> dict:
+    """
+    通用版窗口高低点计算：截至 as_of（默认最后一个交易日）过去 days **自然日**
+    的高低点画像。`compute_52w_range` 就是 `days=weeks*7` 的这个函数，两者是
+    同一套逻辑的两种参数化，不是两份实现——52周（长期锚点）和 60/120/250天
+    （短中期参考）共用这一个函数，以后加 3年/5年窗口也不用新写代码。
+
+    Returns: 结构与 compute_52w_range 完全一致（多一个 "days" 字段标注窗口天数）。
+    """
     df = df.sort_index()
     as_of = pd.Timestamp(as_of) if as_of is not None else df.index[-1]
-    window_start = as_of - pd.Timedelta(weeks=weeks)
+    window_start = as_of - pd.Timedelta(days=days)
 
     win = df[(df.index >= window_start) & (df.index <= as_of)]
     if win.empty:
-        win = df  # 数据不足一年时退化为全区间，避免空结果
+        win = df  # 数据不足窗口长度时退化为全区间，避免空结果
 
     high_col = "High" if "High" in win.columns else "Close"
     low_col  = "Low"  if "Low"  in win.columns else "Close"
@@ -67,6 +80,7 @@ def compute_52w_range(df: pd.DataFrame, ticker: str = "",
 
     return {
         "ticker":        ticker,
+        "days":          days,
         "as_of":         win.index[-1],
         "window_start":  win.index[0],
         "trading_days":  len(win),
@@ -79,6 +93,27 @@ def compute_52w_range(df: pd.DataFrame, ticker: str = "",
         "pct_above_low": round((current / low - 1) * 100, 2) if low else 0.0,
         "position_pct":  round(position, 1),
     }
+
+
+def compute_trading_day_range(df: pd.DataFrame, trading_days: int,
+                              ticker: str = "", as_of=None) -> dict:
+    """按最近 N 个交易日计算区间画像，适用于 60d/120d/250d 指标。
+
+    与 52 周的自然日窗口刻意分开：250 个交易日约等于一年，而 250 个自然日只有
+    约 170 个交易日，会明显缩短长期窗口。
+    """
+    df = df.sort_index()
+    as_of = pd.Timestamp(as_of) if as_of is not None else df.index[-1]
+    win = df[df.index <= as_of].tail(trading_days)
+    if win.empty:
+        raise ValueError("指定日期前没有行情数据")
+
+    # 复用唯一的高低点公式；传入已经截好的窗口，并用足够长的自然日跨度覆盖全窗。
+    span_days = max((win.index[-1] - win.index[0]).days + 1, 1)
+    result = compute_recent_range(win, days=span_days, ticker=ticker, as_of=as_of)
+    result["days"] = trading_days
+    result["trading_days"] = len(win)
+    return result
 
 
 # ─────────────────────────── 报告输出 ──────────────────────────────

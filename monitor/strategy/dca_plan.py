@@ -11,8 +11,18 @@
 """
 from __future__ import annotations
 
-# 触发加码的回撤区
-_BOOST_ZONES = {"opportunity", "extreme"}
+_DEFAULT_MULTIPLIERS = {
+    "normal": 1.0, "watch": 1.3, "opportunity": 1.7, "extreme": 2.0,
+}
+
+
+def _multipliers() -> dict[str, float]:
+    from monitor import database as db
+    configured = db.get_strategy_params("investment_rule")
+    return {
+        zone: configured.get(f"{zone}_multiplier", default)
+        for zone, default in _DEFAULT_MULTIPLIERS.items()
+    }
 
 
 def build_plan(zone_by_code: dict[str, str], name_by_code: dict[str, str]) -> list[dict]:
@@ -26,26 +36,25 @@ def build_plan(zone_by_code: dict[str, str], name_by_code: dict[str, str]) -> li
     from monitor import database as db
 
     out = []
+    multipliers = _multipliers()
     for plan in db.get_investment_plans():
         code = plan["code"]
         normal = plan["normal_amount"] or 0.0
         if normal <= 0:
             continue
-        boost = plan["boost_ratio"] or 1.0
         zone = zone_by_code.get(code, "normal")
-
-        if zone in _BOOST_ZONES:
-            amount = round(normal * boost, 0)
-            boosted = True
-            reason = f"进入{'机会区' if zone == 'opportunity' else '极端区'}，加码 ×{boost:g}"
-        else:
-            amount = round(normal, 0)
-            boosted = False
-            reason = "正常投入"
+        multiplier = max(1.0, multipliers.get(zone, 1.0))
+        amount = round(normal * multiplier, 0)
+        boosted = multiplier > 1.0
+        zone_label = {"normal": "正常区", "watch": "关注区",
+                      "opportunity": "机会区", "extreme": "极端区"}.get(zone, zone)
+        reason = (f"进入{zone_label}，按规则定投 ×{multiplier:g}"
+                  if boosted else "正常投入")
 
         out.append({
             "code": code, "name": name_by_code.get(code, code),
             "frequency": plan["frequency"], "normal": normal,
-            "amount": amount, "boosted": boosted, "reason": reason,
+            "amount": amount, "multiplier": multiplier,
+            "boosted": boosted, "reason": reason,
         })
     return out

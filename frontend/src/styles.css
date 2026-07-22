@@ -1,0 +1,25 @@
+/* 只写 Element Plus 覆盖不到的少量样式，布局和组件外观一律交给组件库。 */
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei',
+    'Helvetica Neue', Arial, sans-serif;
+  background: var(--el-bg-color-page);
+}
+
+/* 涨跌配色：涨红跌绿，符合 A 股习惯 */
+.pnl-up { color: #d03050; }
+.pnl-down { color: #18a058; }
+.pnl-flat { color: var(--el-text-color-regular); }
+
+.page { padding: 16px; }
+.mb16 { margin-bottom: 16px; }
+.muted { color: var(--el-text-color-secondary); font-size: 12px; }
+.nowrap { white-space: nowrap; }
+
+/* 免责声明这类文字要能看见但不喧宾夺主 */
+.disclaimer {
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}

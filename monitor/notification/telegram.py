@@ -9,9 +9,11 @@ Telegram 推送
 """
 from __future__ import annotations
 
-import sys
+import logging
 
 from monitor import config
+
+logger = logging.getLogger(__name__)
 
 
 def send(text: str, parse_mode: str | None = None) -> bool:
@@ -22,11 +24,11 @@ def send(text: str, parse_mode: str | None = None) -> bool:
     try:
         import requests
     except ImportError:
-        print("[通知] 需要 requests 才能推送 Telegram：pip install requests", file=sys.stderr)
+        logger.error("需要 requests 才能推送 Telegram：pip install requests")
         return False
 
     url = f"https://api.telegram.org/bot{config.TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {"chat_id": config.TELEGRAM_CHAT_ID, "text": text,
+    payload = {"chat_id": config.telegram_chat_id(), "text": text,
                "disable_web_page_preview": True}
     if parse_mode:
         payload["parse_mode"] = parse_mode
@@ -35,11 +37,8 @@ def send(text: str, parse_mode: str | None = None) -> bool:
         resp = requests.post(url, json=payload, timeout=15)
         if resp.status_code == 200 and resp.json().get("ok"):
             return True
-        print(f"[通知] Telegram 返回异常：{resp.status_code} {resp.text[:200]}",
-              file=sys.stderr)
+        logger.error("Telegram 返回异常：%s %s", resp.status_code, resp.text[:200])
         return False
-    except Exception as e:  # noqa: BLE001
-        print(f"[通知] Telegram 发送失败：{type(e).__name__} {e}", file=sys.stderr)
-        print("[提示] Telegram 国内需代理，请确认已设置 http(s)_proxy 且可访问 api.telegram.org",
-              file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        logger.exception("Telegram 发送失败；国内网络请确认代理可访问 api.telegram.org")
         return False

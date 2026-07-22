@@ -1,28 +1,39 @@
 """
 定时任务（APScheduler）
 
-每日低频运行：默认上午 10:00、下午 14:30 各扫描一次（见 config.SCAN_TIMES），
-只在交易日（周一~周五）触发。这是常驻进程模式，适合服务器 / Docker 部署：
+每日三个时间点（见 config.FULL_SCAN_TIMES / OVERNIGHT_SCAN_TIME），只在交易日
+（周一~周五）触发。这是常驻进程模式，适合服务器部署：
 
     python monitor.py --schedule
 
-若更偏好系统级 cron / Docker healthcheck，也可以让 cron 直接调用单次扫描：
+若更偏好系统级 cron，也可以让 cron 直接调用单次扫描：
     0 10 * * 1-5  cd /path && .venv/bin/python monitor.py
     30 14 * * 1-5 cd /path && .venv/bin/python monitor.py
+    30 23 * * 1-5 cd /path && .venv/bin/python monitor.py --overnight
 """
 from __future__ import annotations
 
+import logging
+
 from monitor import config
+
+logger = logging.getLogger(__name__)
 
 
 def run_once() -> None:
-    """执行一次扫描并打印哨兵报告（供定时器与手动调用复用）。"""
+    """执行一次完整扫描（A股场内价+溢价+回撤+估值+配置偏离）并打印哨兵报告。"""
     from monitor.scan import run_scan
     from monitor.summary import build_summary
 
     result = run_scan()
-    print(build_summary(result))
-    # Phase 2：异常信号在此触发 notification.sender.send_message(...)
+    logger.info("完整扫描执行完成\n%s", build_summary(result))
+
+
+def run_overnight() -> None:
+    """执行隔夜外盘参考扫描（只抓 QQQ/SPY 涨跌，不重复写当天的场内价结论）。"""
+    from monitor.scan import run_overnight_scan
+
+    run_overnight_scan()
 
 
 def start_scheduler() -> None:
@@ -31,20 +42,30 @@ def start_scheduler() -> None:
     from apscheduler.triggers.cron import CronTrigger
 
     sched = BlockingScheduler(timezone=config.TIMEZONE)
-    for hh, mm in config.SCAN_TIMES:
+    for hh, mm in config.FULL_SCAN_TIMES:
         sched.add_job(
             run_once,
             CronTrigger(day_of_week=config.SCAN_DAYS_OF_WEEK,
                         hour=hh, minute=mm, timezone=config.TIMEZONE),
             id=f"scan_{hh:02d}{mm:02d}",
-            name=f"每日扫描 {hh:02d}:{mm:02d}",
+            name=f"完整扫描 {hh:02d}:{mm:02d}",
             misfire_grace_time=3600,   # 进程晚启动 1 小时内仍补跑
         )
 
-    times = "、".join(f"{h:02d}:{m:02d}" for h, m in config.SCAN_TIMES)
-    print(f"[定时] 已启动，交易日（{config.SCAN_DAYS_OF_WEEK}）每天 {times} 各扫描一次。")
-    print("[定时] 时区：", config.TIMEZONE, "  按 Ctrl+C 退出。")
+    oh, om = config.OVERNIGHT_SCAN_TIME
+    sched.add_job(
+        run_overnight,
+        CronTrigger(day_of_week=config.SCAN_DAYS_OF_WEEK,
+                    hour=oh, minute=om, timezone=config.TIMEZONE),
+        id=f"overnight_{oh:02d}{om:02d}",
+        name=f"隔夜外盘参考 {oh:02d}:{om:02d}",
+        misfire_grace_time=3600,
+    )
+
+    times = "、".join(f"{h:02d}:{m:02d}" for h, m in config.FULL_SCAN_TIMES)
+    logger.info("定时器已启动：交易日（%s）每天 %s 完整扫描，%02d:%02d 隔夜参考；时区 %s",
+                config.SCAN_DAYS_OF_WEEK, times, oh, om, config.TIMEZONE)
     try:
         sched.start()
     except (KeyboardInterrupt, SystemExit):
-        print("\n[定时] 已停止。")
+        logger.info("定时器已停止")

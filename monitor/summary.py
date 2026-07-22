@@ -25,8 +25,10 @@ def build_summary(scan_result: dict) -> str:
     signals = scan_result["signals"]
     asset = scan_result.get("asset") or {}
     cash = scan_result.get("cash") or {}
+    cash_plan = scan_result.get("cash_plan") or {}
     alloc = scan_result.get("allocation") or []
     plan = scan_result.get("dca_plan") or []
+    discipline_stats = scan_result.get("discipline") or {}
 
     L: list[str] = []
     L.append("=" * _WIDTH)
@@ -34,6 +36,8 @@ def build_summary(scan_result: dict) -> str:
     L.append("=" * _WIDTH)
 
     L.append(_overview_line(asset, cash))
+    if cash_plan.get("status") and cash_plan["status"] != "unconfigured":
+        L.append(f"【现金流计划】{cash_plan['emoji']}{cash_plan['label']} — {cash_plan['action']}")
     L.append(f"【今日指令】{_today_instruction(signals)}")
     L.append("")
 
@@ -50,13 +54,17 @@ def build_summary(scan_result: dict) -> str:
     L.extend(_plan_lines(plan))
     L.append("")
 
-    L.append("--- 4. 规则触发预警 ---")
+    L.append("--- 4. 投资纪律（年初至今）---")
+    L.extend(_discipline_lines(discipline_stats))
+    L.append("")
+
+    L.append("--- 5. 规则触发预警 ---")
     warns = [w for it in items for w in _trigger_warnings(it)]
     L.extend(warns or ["• 暂无临近触发点，保持现有节奏。"])
     L.append("")
 
-    L.append("--- 5. 长线复利锚定 ---")
-    L.append("• 本月累计份额、复利预测：Phase 3 待接入。")
+    L.append("--- 6. 长线复利锚定 ---")
+    L.extend(_wealth_lines())
 
     L.append("=" * _WIDTH)
     return "\n".join(L)
@@ -68,7 +76,7 @@ def _overview_line(asset: dict, cash: dict) -> str:
     total = asset.get("total_asset", 0) or 0
     if total <= 0:
         return "【资金总览】未录入持仓/资金（用 position_service 记账入金后显示）"
-    ratio = asset.get("position_ratio", 0) * 100
+    ratio = asset.get("equity_ratio", 0) * 100
     cash_ratio = 100 - ratio
     cd = f" {cash.get('emoji','')}{cash.get('label','')}" if cash.get("label") else ""
     pl = asset.get("total_profit_loss", 0)
@@ -111,16 +119,50 @@ def _risk_line(it: dict) -> str:
 def _position_discipline(items: list[dict], alloc: list[dict]) -> list[str]:
     out: list[str] = []
     for a in alloc:
-        out.append(f"• {a['emoji']} {a['name']}({a['code']}) 仓位 {a['actual']}% / 目标 "
-                   f"{a['target']}%（{a['label']}）— {a['action']}")
+        completion = a.get("target_completion_ratio")
+        completion_text = f"{completion * 100:.1f}%" if completion is not None else "—"
+        out.append(
+            f"• {a['emoji']} {a['name']}({a['code']}) 当前结构 {a['actual']}% / "
+            f"内部目标 {a['target']}%；最终目标完成率 {completion_text}"
+            f"（{a['target_progress_label']}）— {a['action']}")
     for it in items:
         d = it["discipline"]
         if d["state"] in ("chase_high", "panic_opportunity"):
             out.append(f"• {d['emoji']} {it['name']}({it['code']}) {d['label']}"
                        f"（RSI {d['rsi']}）— {d['action']}")
     if not out:
-        out.append("• 未设目标权重、且无追高/恐慌信号。（用 database.set_target_weight 设目标仓位）")
+        out.append("• 未设目标权重、且无追高/恐慌信号。（用 database.set_asset_allocation 设目标仓位）")
     return out
+
+
+def _wealth_lines() -> list[str]:
+    """哨兵报告里只放最能支撑"坚持下去"的两条：10年后中性预期 + 下一个里程碑。
+    完整的三档曲线/熊市模拟走 `python monitor.py --wealth`，日报不铺开。"""
+    from monitor import wealth_projection as wp
+
+    current = wp.current_asset()
+    monthly = wp.monthly_invest()
+    if current <= 0 and monthly <= 0:
+        return ["• 尚未录入资产与定投计划，复利预测不可用。"]
+
+    rate = wp.return_scenarios()["normal"]
+    ten_year = wp.future_value(current, monthly, rate, 10)
+    out = [f"• 按当前节奏（月投 {monthly:,.0f}、年化 {rate*100:.0f}%），10 年后约 {ten_year:,.0f}"]
+
+    nxt = next((m for m in wp.find_milestone_years(current, monthly, rate)
+                if not m["reached"] and m["year"]), None)
+    if nxt:
+        out.append(f"• 下一个里程碑 {nxt['target']/10000:.0f}万：预计 {nxt['year']} 年"
+                   f"（{nxt['years_from_now']} 年后）")
+    out.append(f"• {wp.DISCLAIMER}")
+    return out
+
+
+def _discipline_lines(d: dict) -> list[str]:
+    if not d or not d.get("total"):
+        return ["• 纪律统计不可用。"]
+    from monitor.discipline import format_discipline
+    return format_discipline(d).split("\n")
 
 
 def _plan_lines(plan: list[dict]) -> list[str]:

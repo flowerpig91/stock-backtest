@@ -1,0 +1,100 @@
+"""历史溢价回补：未复权场内收盘价对同日单位净值。"""
+from __future__ import annotations
+
+import logging
+from datetime import date, timedelta
+
+from monitor import database as db
+from monitor.strategy.premium import classify_premium, compute_premium
+
+logger = logging.getLogger(__name__)
+SOURCE = "akshare_close_unit_nav"
+NAV_SOURCE = "akshare_unit_nav"
+
+
+def backfill_nav_history(code: str, days: int = 183) -> dict:
+    """非 QDII ETF 只回补单位净值，不计算没有业务意义的场内溢价。"""
+    import akshare as ak
+    import pandas as pd
+
+    from src.net import call_with_retry
+
+    end = date.today() - timedelta(days=1)
+    start = end - timedelta(days=days - 1)
+    start_arg, end_arg = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+    navs = call_with_retry(
+        lambda: ak.fund_etf_fund_info_em(
+            fund=code, start_date=start_arg, end_date=end_arg),
+        what=f"获取 {code} 历史单位净值")
+    if navs is None or navs.empty:
+        raise ValueError("历史单位净值为空")
+
+    rows = navs[["净值日期", "单位净值"]].copy()
+    rows.columns = ["date", "unit_nav"]
+    rows["date"] = pd.to_datetime(rows["date"]).dt.date
+    rows["unit_nav"] = pd.to_numeric(rows["unit_nav"], errors="coerce")
+    rows = rows.dropna()
+    rows = rows[rows["unit_nav"] > 0]
+    for row in rows.itertuples(index=False):
+        db.record_premium(
+            str(row.date), code, None, None, None, "nav_only", NAV_SOURCE, "ok",
+            unit_nav=float(row.unit_nav))
+
+    written = len(rows)
+    logger.info("历史净值回补完成：%s %s 至 %s，共 %d 个样本", code, start, end, written)
+    return {"code": code, "start": str(start), "end": str(end), "days": days,
+            "written": written, "source": NAV_SOURCE, "data_type": "unit_nav"}
+
+
+def backfill_premium_history(code: str, days: int = 183) -> dict:
+    """获取截至昨天的历史收盘价/单位净值交集并幂等写入 premium_history。"""
+    import akshare as ak
+    import pandas as pd
+
+    from src.net import call_with_retry
+
+    end = date.today() - timedelta(days=1)
+    start = end - timedelta(days=days - 1)
+    start_arg, end_arg = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+
+    prices = call_with_retry(
+        lambda: ak.fund_etf_hist_em(symbol=code, period="daily",
+                                    start_date=start_arg, end_date=end_arg, adjust=""),
+        what=f"获取 {code} 历史场内收盘价")
+    navs = call_with_retry(
+        lambda: ak.fund_etf_fund_info_em(fund=code, start_date=start_arg, end_date=end_arg),
+        what=f"获取 {code} 历史单位净值")
+
+    if prices is None or prices.empty:
+        raise ValueError("历史场内价格为空")
+    if navs is None or navs.empty:
+        raise ValueError("历史单位净值为空")
+
+    p = prices[["日期", "收盘"]].copy()
+    p.columns = ["date", "market_price"]
+    n = navs[["净值日期", "单位净值"]].copy()
+    n.columns = ["date", "unit_nav"]
+    p["date"] = pd.to_datetime(p["date"]).dt.date
+    n["date"] = pd.to_datetime(n["date"]).dt.date
+    p["market_price"] = pd.to_numeric(p["market_price"], errors="coerce")
+    n["unit_nav"] = pd.to_numeric(n["unit_nav"], errors="coerce")
+
+    merged = p.merge(n, on="date", how="inner").dropna()
+    merged = merged[(merged["market_price"] > 0) & (merged["unit_nav"] > 0)]
+    written = 0
+    for row in merged.itertuples(index=False):
+        premium_pct = compute_premium(float(row.market_price), float(row.unit_nav))
+        if premium_pct is None:
+            continue
+        level = classify_premium(premium_pct)["level"]
+        status = "invalid_outlier" if abs(premium_pct) > 30 else "ok"
+        db.record_premium(str(row.date), code, float(row.market_price),
+                          None, round(premium_pct, 2), level, SOURCE, status,
+                          unit_nav=float(row.unit_nav))
+        written += 1
+
+    logger.info("历史溢价回补完成：%s %s 至 %s，共 %d 个同日样本",
+                code, start, end, written)
+    return {"code": code, "start": str(start), "end": str(end),
+            "days": days, "written": written, "source": SOURCE,
+            "source_note": "历史值按未复权场内收盘价与同日单位净值计算；盘中值使用实时IOPV。"}

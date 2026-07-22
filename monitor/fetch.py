@@ -14,9 +14,11 @@ QDII 溢价监控需要两个实时数据：
 from __future__ import annotations
 
 import io
-import sys
+import logging
 from contextlib import redirect_stderr
 from datetime import datetime
+
+logger = logging.getLogger(__name__)
 
 # akshare 的列名 → 我们的标准字段
 _COL_MAP = {
@@ -41,7 +43,7 @@ def get_realtime_snapshot(codes: list[str]) -> dict[str, dict]:
     try:
         import akshare as ak
     except ImportError:
-        print("[错误] akshare 未安装，实时监控需要它：pip install akshare", file=sys.stderr)
+        logger.error("akshare 未安装，实时监控需要它：pip install akshare")
         return {}
 
     from src.net import call_with_retry
@@ -53,13 +55,12 @@ def get_realtime_snapshot(codes: list[str]) -> dict[str, dict]:
 
     try:
         raw = call_with_retry(_fetch, what="获取 ETF 实时快照")
-    except Exception as e:  # noqa: BLE001
-        print(f"[错误] 实时快照获取失败：{type(e).__name__} {e}", file=sys.stderr)
-        print("[提示] 多为东方财富限流或本地代理问题，稍后重试即可。", file=sys.stderr)
+    except Exception:  # noqa: BLE001
+        logger.exception("实时快照获取失败；多为东方财富限流或本地代理问题")
         return {}
 
     if raw is None or raw.empty:
-        print("[错误] 实时快照返回为空。", file=sys.stderr)
+        logger.error("实时快照返回为空")
         return {}
 
     want = set(codes)
@@ -79,7 +80,7 @@ def get_realtime_snapshot(codes: list[str]) -> dict[str, dict]:
 
     missing = want - set(out)
     if missing:
-        print(f"[警告] 未取到实时数据的代码：{', '.join(sorted(missing))}", file=sys.stderr)
+        logger.warning("未取到实时数据的代码：%s", ", ".join(sorted(missing)))
 
     return out
 

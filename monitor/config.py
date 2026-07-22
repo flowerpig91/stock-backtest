@@ -1,8 +1,10 @@
 """
-监控系统配置：关注列表、阈值规则、定时时间、存储路径。
+监控系统配置：关注列表种子、阈值规则、定时时间、存储路径。
 
-只改这里就能调整“监控哪些 ETF / 什么条件报警 / 什么时间跑”，
-不需要动策略代码。未来接入 portfolio.json、通知渠道也从这里读。
+大部分"可调整项"已经迁移进数据库（关注列表→watchlist 表，策略阈值→
+strategy_config 表，非敏感设置→system_config 表），改配置不用碰代码、不用重启。
+本文件只保留：数据库还没建好之前的种子值、进程启动就要用到的路径/环境变量、
+以及和数据库存在循环依赖所以只能留在代码里的少量常量。
 """
 from __future__ import annotations
 
@@ -12,8 +14,16 @@ from pathlib import Path
 # 复用项目根配置（数据区间、目录）
 from config import ROOT_DIR, DEFAULT_START  # noqa: F401
 
-# ─────────────────────── 关注列表（Watchlist）───────────────────────
-# region : "cn"=中国资产, "us"=美国资产（用于 Phase 2 资产结构分析）
+# ─────────────────────── 策略版本 ────────────────────────────────────
+# 规则阈值发生实质性调整时手动递增。写入 daily_position_report/signal_history，
+# 保证历史结论能追溯"当时用的是哪套标准"，不被之后的规则变更倒灌污染。
+STRATEGY_VERSION = "v1.0"
+
+# ─────────────────────── 关注列表种子（Watchlist Seed）───────────────
+# 只在数据库第一次初始化时用来生成 watchlist 表的初始行（见 database.seed_watchlist）。
+# 建库之后，运行时一律读 database.watchlist_codes()/get_watch_item()，不再读这里——
+# 改关注列表走 Web 的关注列表页面（增删 watchlist 表），不改这个常量、不用重启进程。
+# region : "cn"=中国资产, "us"=美国资产
 # qdii   : True 表示跨境 QDII-ETF，会有场内溢价问题，需监控溢价率
 WATCHLIST: list[dict] = [
     {"code": "510300", "name": "沪深300ETF", "region": "cn", "qdii": False},
@@ -23,21 +33,10 @@ WATCHLIST: list[dict] = [
 ]
 
 
-def watchlist_codes() -> list[str]:
-    return [item["code"] for item in WATCHLIST]
-
-
-def get_watch_item(code: str) -> dict:
-    """按代码取关注项；未收录的代码返回一个兜底项（视为非 QDII）。"""
-    for item in WATCHLIST:
-        if item["code"] == code:
-            return item
-    return {"code": code, "name": code, "region": "cn", "qdii": False}
-
-
 # ─────────────────────── QDII 溢价率规则 ────────────────────────────
 # premium = (场内价 - IOPV) / IOPV
 # 阈值为百分比（%）。等级越高越危险，禁止/暂停场内追买。
+# 建库后实际生效值来自 strategy_config('premium')，这里只是找不到库时的兜底默认值。
 PREMIUM_RULES = {
     "green": {"max": 1.5, "emoji": "🟢", "label": "正常", "action": "溢价正常，可按计划场内定投"},
     "yellow": {"max": 3.0, "emoji": "🟡", "label": "注意", "action": "溢价偏高，减小场内买入或改场外申购"},
@@ -50,7 +49,7 @@ PREMIUM_ALERT_LEVEL = "red"
 
 # ─────────────────────── 52 周回撤决策规则 ──────────────────────────
 # drawdown = (当前价 - 52周最高) / 52周最高  （<=0 的负数）
-# 区间以“距高点百分比”为界，multiplier 为定投金额的建议倍数。
+# 区间以"距高点百分比"为界，multiplier 为定投金额的建议倍数。
 DRAWDOWN_ZONES = [
     # (下界 exclusive, 上界 inclusive, key, emoji, label, multiplier, action)
     (-10.0, 0.01, "normal", "🟢", "正常区域", 1.0, "按计划正常定投"),
@@ -62,29 +61,69 @@ DRAWDOWN_ZONES = [
 # 触发信号记录的回撤等级（watch 起提示）
 DRAWDOWN_ALERT_KEYS = {"opportunity", "extreme"}
 
+# 价格位置分档阈值（range_position_pct，0~100），用于 strategy/action.classify_position_zone
+POSITION_ZONE_BANDS = {"high": 70.0, "normal": 40.0, "low": 15.0}
+
 # ─────────────────────── 定时任务 ───────────────────────────────────
-# 每天运行的时间点（24 小时制）。低频，每天两次即可，不做实时高频监控。
-SCAN_TIMES = [(10, 0), (14, 30)]
+# 完整扫描：A股时段，抓场内价+溢价+回撤+估值+配置偏离，落 daily_position_report。
+FULL_SCAN_TIMES = [(10, 0), (14, 30)]
+# 隔夜外盘参考：美股收盘后，只抓 QQQ/SPY 涨跌，落 overnight_reference，
+# 不重复写 daily_position_report（那张表是"一天一行"的 A 股场内价结论）。
+OVERNIGHT_SCAN_TIME = (23, 30)
 # 只在 A 股交易日（周一到周五）触发；节假日休市当天数据不更新，容忍即可。
 SCAN_DAYS_OF_WEEK = "mon-fri"
 TIMEZONE = "Asia/Shanghai"
+
+# 财富里程碑默认目标金额（长期财富规划模块，V1.5）。不建表配置，query 参数可覆盖。
+WEALTH_MILESTONES = [500_000, 1_000_000, 3_000_000, 5_000_000]
 
 # ─────────────────────── 存储 ───────────────────────────────────────
 MONITOR_DIR = ROOT_DIR / "monitor_data"
 MONITOR_DIR.mkdir(exist_ok=True)
 DB_PATH = MONITOR_DIR / "monitor.db"
 
+# 本地开发需要用 Navicat 等外部工具临时查看数据库，因此关闭 WAL，使用兼容性
+# 更好的 DELETE journal mode。部署生产环境时建议改为 True，以提升并发读写能力。
+SQLITE_WAL_ENABLED = False
+
+# ─────────────────────── 程序日志 ────────────────────────────────────
+LOG_DIR = ROOT_DIR / "logs"
+LOG_DIR.mkdir(exist_ok=True)
+LOG_FILE = LOG_DIR / "etf-keep.log"
+LOG_LEVEL = "INFO"
+LOG_BACKUP_COUNT = 30             # 每天零点归档，保留最近 30 天
+LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+
 # ─────────────────────── 通知（仅 Telegram）─────────────────────────
-# 通过环境变量配置，避免把 token 写进代码/仓库：
+# 真正的密钥只走环境变量，不进数据库、不进代码仓库：
 #   export TELEGRAM_BOT_TOKEN="123456:ABC..."
-#   export TELEGRAM_CHAT_ID="123456789"
-# 未配置时通知自动降级为“打印到终端”，不影响扫描。
+#   export TELEGRAM_CHAT_ID="123456789"（也可以改用下面的 system_config 存，见 chat_id()）
+# 未配置时通知自动降级为"打印到终端"，不影响扫描。
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+_TELEGRAM_CHAT_ID_ENV = os.getenv("TELEGRAM_CHAT_ID", "")
+
+
+def telegram_chat_id() -> str:
+    """chat_id 不是密钥（知道了也做不了坏事，只是个收件地址），
+    优先读 system_config（可在设置页改），读不到/建库前退回环境变量。"""
+    try:
+        from monitor import database as db
+        v = db.get_system_config("telegram_chat_id")
+        if v:
+            return v
+    except Exception:  # noqa: BLE001  数据库不可用（如首次建库前）时静默回落
+        pass
+    return _TELEGRAM_CHAT_ID_ENV
+
+
+# 兼容旧引用：TELEGRAM_CHAT_ID 作为属性访问时其实希望是"当前生效值"，
+# 但模块级常量在 import 时就固定了，不能感知后续 system_config 的修改，
+# 所以通知发送路径一律调用 telegram_chat_id() 函数，不直接读这个常量。
+TELEGRAM_CHAT_ID = _TELEGRAM_CHAT_ID_ENV
 
 
 def telegram_configured() -> bool:
-    return bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)
+    return bool(TELEGRAM_BOT_TOKEN and telegram_chat_id())
 
 
 # 只推送达到该级别及以上的通知（INFO < WARNING < CRITICAL）。日常不打扰。

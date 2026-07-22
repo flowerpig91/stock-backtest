@@ -3,6 +3,9 @@
 
 只是把 SQLite 行映射成带类型的对象，方便读写与 IDE 补全，不引入 ORM。
 每个 dataclass 对应一张表的一行；from_row() 从 sqlite3.Row / tuple 构造。
+
+不是每张表都有 dataclass——策略参数/定投计划/关注列表这类简单键值配置直接用 dict
+（sqlite.py 里的函数直接返回 dict），只有资产/交易相关的核心实体才建 dataclass。
 """
 from __future__ import annotations
 
@@ -17,28 +20,42 @@ class EtfInfo:
     type: str            # 宽基 / 成长 / 红利 / 互联网 ...
     index_name: str
     currency: str        # CNY / USD ...
-    is_qdii: int         # 1 需要溢价监控，0 不需要
+    is_qdii: int          # 1 需要溢价监控，0 不需要
 
 
 @dataclass
 class TradeLog:
     date: str
     code: str
-    action: str          # buy / sell
+    action: str           # buy / sell
     shares: float
     price: float
+    gross_amount: float   # 成交金额 = shares×price，不含手续费
     fee: float
-    amount: float        # 现金流出(买)/流入(卖)的绝对金额（含费用）
+    net_amount: float     # 实际现金变动绝对值：买=gross+fee，卖=gross-fee
+    note: str = ""
+    id: int | None = None
+
+
+@dataclass
+class PositionSyncLog:
+    """模式B 持仓同步记录（真相源之一，只增不改）。"""
+    date: str
+    code: str
+    shares: float
+    avg_cost: float
+    source: str = "manual_sync"
     note: str = ""
     id: int | None = None
 
 
 @dataclass
 class Position:
+    """portfolio 表：计算缓存，只能由 recalculate_position() 写入，不直接 upsert。"""
     code: str
     shares: float
     avg_cost: float
-    target_weight: float = 0.0   # 目标权重（0~1），供 Phase 2 仓位控制使用
+    cost_method: str = "weighted"
     updated_at: str = ""
 
     def market_value(self, price: float) -> float:
@@ -54,9 +71,10 @@ class Position:
 @dataclass
 class AccountFund:
     date: str
-    change_type: str     # deposit / withdraw / buy / sell / dividend
-    amount: float        # 带符号：现金流入为正，流出为负
-    balance: float       # 记账后的现金余额
+    change_type: str      # deposit / withdraw / buy / sell / dividend
+    amount: float          # 带符号：现金流入为正，流出为负
+    balance: float         # 记账后的现金余额
+    source_type: str       # trade / deposit / withdraw / manual_adjust
     note: str = ""
     id: int | None = None
 
@@ -66,10 +84,12 @@ class PortfolioSnapshot:
     date: str
     total_asset: float
     stock_value: float
+    stock_cost: float       # 快照当天的持仓总成本，收益率历史可还原
     cash: float
-    position_ratio: float   # 股票仓位占比 0~1
-    profit_loss: float      # 持仓浮动盈亏
-    profit_rate: float      # 浮动收益率
+    position_ratio: float    # 历史存储列：权益占总资产比例（total_ratio），0~1
+    profit_loss: float       # 持仓浮动盈亏
+    profit_rate: float       # 浮动收益率
+    max_drawdown: float | None = None   # 相对历史峰值的回撤，<=0
     id: int | None = None
 
 

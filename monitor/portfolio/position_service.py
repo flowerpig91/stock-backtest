@@ -1,44 +1,54 @@
 """
-持仓服务：由交易流水自动计算持仓与平均成本，不手工维护 shares。
+持仓服务：模式A（流水）+ 模式B（同步）双真相源，portfolio 是两者推导出的计算缓存。
 
-唯一写入口 record_trade()：
-  1. 写入 trade_logs
-  2. 重算 portfolio 的 shares / avg_cost
-  3. 在 account_funds 自动记一笔现金变动（买 -，卖 +）
+record_trade()（模式A）写 trade_logs，sync_position()（模式B）写 position_sync_logs，
+两者都各自"只增不改"，从不互相覆盖。当前持仓统一由 recalculate_position() 算出：
 
-平均成本公式（买入）：
-  new_cost = (old_shares*old_cost + buy_shares*buy_price) / (old_shares + buy_shares)
-卖出：数量减少，平均成本不变（已实现盈亏单独返回）。
+    trade_logs ────────┐
+                        ▼
+                  recalculate_position() ──→ portfolio（计算缓存）
+                        ▲
+    position_sync_logs ─┘（人工同步 = 重放的新起点，不覆盖、不删除 trade_logs）
 
-现金：
-  deposit()/withdraw() 手动出入金；买卖由 record_trade 自动扣加。
+取 position_sync_logs 里最新一条同步记录作为重放基准（没有则从 0 开始），
+再把该同步日期之后的 trade_logs 按买/卖公式重放上去，得到最终 shares/avg_cost。
+
+现金记账只有一条路径：record_trade() 写完 trade_logs 后，在同一次调用里自动生成
+对应的 account_funds 记录（source_type='trade'）；deposit()/withdraw() 各自只写
+account_funds（source_type='deposit'/'withdraw'）。不提供任何"只改现金不管交易"
+的旁路，避免"买入一次、现金减两次"的重复记账。
+
+成本算法固定为加权平均（cost_method='weighted'）：
+  买入：new_cost = (old_shares*old_cost + buy_shares*buy_price) / (old_shares + buy_shares)
+  卖出：数量减少，平均成本不变（已实现盈亏单独返回）。
 """
 from __future__ import annotations
 
 from datetime import date as _date
 
 from monitor import database as db
-from monitor.database.models import TradeLog, Position
+from monitor.database.models import TradeLog, PositionSyncLog, Position
 
 
 def deposit(amount: float, date: str | None = None, note: str = "入金") -> float:
     """入金，返回现金余额。"""
     if amount <= 0:
         raise ValueError("入金金额必须为正")
-    return db.insert_cash("deposit", amount, date or _today(), note)
+    return db.insert_cash("deposit", amount, "deposit", date or _today(), note)
 
 
 def withdraw(amount: float, date: str | None = None, note: str = "出金") -> float:
     """出金，返回现金余额。"""
     if amount <= 0:
         raise ValueError("出金金额必须为正")
-    return db.insert_cash("withdraw", -amount, date or _today(), note)
+    return db.insert_cash("withdraw", -amount, "withdraw", date or _today(), note)
 
 
 def record_trade(code: str, action: str, shares: float, price: float,
                  fee: float = 0.0, date: str | None = None, note: str = "") -> dict:
     """
-    记录一笔买/卖，自动更新持仓与现金。
+    记录一笔买/卖（模式A）。自动写 trade_logs + 对应的 account_funds，
+    并重算该标的的当前持仓（recalculate_position）。
 
     Returns:
         {code, action, shares, price, avg_cost, position_shares,
@@ -51,46 +61,84 @@ def record_trade(code: str, action: str, shares: float, price: float,
         raise ValueError("shares 和 price 必须为正")
 
     date = date or _today()
-    pos = db.get_position(code)
-    old_shares = pos.shares if pos else 0.0
-    old_cost = pos.avg_cost if pos else 0.0
-    target_weight = pos.target_weight if pos else 0.0
-
-    realized_pnl = 0.0
+    gross = round(shares * price, 4)
 
     if action == "buy":
-        gross = shares * price
-        amount = gross + fee                      # 现金流出（含费用）
-        new_shares = old_shares + shares
-        new_cost = (old_shares * old_cost + gross) / new_shares
-        cash_change = -amount
+        net_amount = round(gross + fee, 2)      # 实际扣款
+        cash_change = -net_amount
     else:  # sell
-        if shares > old_shares + 1e-9:
-            raise ValueError(f"卖出数量 {shares} 超过持仓 {old_shares}（{code}）")
-        gross = shares * price
-        amount = gross - fee                      # 现金流入（扣费用）
-        new_shares = old_shares - shares
-        new_cost = old_cost if new_shares > 1e-9 else 0.0
-        realized_pnl = (price - old_cost) * shares - fee
-        cash_change = amount
+        current = db.get_position(code)
+        if current and shares > current.shares + 1e-9:
+            raise ValueError(f"卖出数量 {shares} 超过持仓 {current.shares}（{code}）")
+        net_amount = round(gross - fee, 2)       # 实际到账
+        cash_change = net_amount
 
-    # 1) 交易流水
+    # 1) 交易事实（唯一真相源之一，只增不改）
     db.insert_trade(TradeLog(date=date, code=code, action=action, shares=shares,
-                             price=price, fee=fee, amount=amount, note=note))
-    # 2) 持仓
-    db.upsert_position(Position(code=code, shares=round(new_shares, 4),
-                               avg_cost=round(new_cost, 6),
-                               target_weight=target_weight))
-    # 3) 现金
-    cash_balance = db.insert_cash(action, cash_change, date,
+                             price=price, gross_amount=gross, fee=fee,
+                             net_amount=net_amount, note=note))
+    # 2) 现金：record_trade 是唯一自动写入口，调用方不用也不该再手工记一笔
+    cash_balance = db.insert_cash(action, cash_change, "trade", date,
                                   note=f"{action} {code} {shares}@{price}")
+    # 3) 重算持仓（唯一写 portfolio 的入口）
+    pos = recalculate_position(code)
+
+    realized_pnl = 0.0
+    if action == "sell" and pos:
+        # 已实现盈亏 = (卖出价 - 卖出前的平均成本) * 卖出份额 - 手续费；
+        # 卖出前成本 = 重算后 avg_cost（加权平均法卖出不改变成本），直接用当前值即可。
+        realized_pnl = round((price - pos["avg_cost"]) * shares - fee, 2)
 
     return {
         "code": code, "action": action, "shares": shares, "price": price,
-        "avg_cost": round(new_cost, 4), "position_shares": round(new_shares, 4),
+        "avg_cost": pos["avg_cost"] if pos else 0.0,
+        "position_shares": pos["shares"] if pos else 0.0,
         "cash_change": round(cash_change, 2), "cash_balance": round(cash_balance, 2),
-        "realized_pnl": round(realized_pnl, 2),
+        "realized_pnl": realized_pnl,
     }
+
+
+def sync_position(code: str, shares: float, avg_cost: float,
+                  date: str | None = None, note: str = "") -> dict:
+    """
+    快速同步持仓（模式B）。只插入 position_sync_logs，不直接改 portfolio——
+    真正的 portfolio 更新经 recalculate_position() 统一完成，和模式A 共用同一条计算路径。
+    """
+    if shares < 0 or avg_cost < 0:
+        raise ValueError("shares 和 avg_cost 不能为负")
+    date = date or _today()
+    db.insert_position_sync(PositionSyncLog(
+        date=date, code=code, shares=shares, avg_cost=avg_cost,
+        source="manual_sync", note=note))
+    return recalculate_position(code)
+
+
+def recalculate_position(code: str) -> dict:
+    """
+    portfolio 的唯一写入口。取 position_sync_logs 最新一条作为重放基准
+    （没有则从 0 开始），重放该基准之后的 trade_logs，得到最终 shares/avg_cost。
+    """
+    latest_sync = db.get_latest_sync(code)
+    if latest_sync:
+        shares, cost, since = latest_sync.shares, latest_sync.avg_cost, latest_sync.date
+    else:
+        shares, cost, since = 0.0, 0.0, None
+
+    trades = db.get_trades(code=code, since=since) if since else db.get_trades(code=code)
+    for t in trades:
+        if t.action == "buy":
+            new_shares = shares + t.shares
+            cost = (shares * cost + t.shares * t.price) / new_shares if new_shares else 0.0
+            shares = new_shares
+        else:  # sell
+            shares -= t.shares
+            if shares <= 1e-9:
+                shares, cost = 0.0, 0.0
+
+    pos = Position(code=code, shares=round(shares, 4), avg_cost=round(cost, 6),
+                   cost_method="weighted")
+    db.upsert_position(pos)
+    return {"code": code, "shares": pos.shares, "avg_cost": pos.avg_cost}
 
 
 def get_positions() -> list[Position]:
@@ -100,29 +148,6 @@ def get_positions() -> list[Position]:
 
 def get_position(code: str) -> Position | None:
     return db.get_position(code)
-
-
-def rebuild_from_trades() -> None:
-    """
-    从零重放全部 trade_logs 重建 portfolio（数据校准/迁移用）。
-    不动 account_funds，只重算持仓与成本。
-    """
-    trades = db.get_trades()
-    state: dict[str, dict] = {}
-    for t in trades:
-        s = state.setdefault(t.code, {"shares": 0.0, "cost": 0.0})
-        if t.action == "buy":
-            gross = t.shares * t.price
-            new_shares = s["shares"] + t.shares
-            s["cost"] = (s["shares"] * s["cost"] + gross) / new_shares if new_shares else 0.0
-            s["shares"] = new_shares
-        else:
-            s["shares"] -= t.shares
-            if s["shares"] <= 1e-9:
-                s["shares"], s["cost"] = 0.0, 0.0
-    for code, s in state.items():
-        db.upsert_position(Position(code=code, shares=round(s["shares"], 4),
-                                   avg_cost=round(s["cost"], 6)))
 
 
 def _today() -> str:

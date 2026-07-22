@@ -22,7 +22,7 @@ def calculate(prices: dict[str, float]) -> dict:
           "positions": [ {code, name, shares, avg_cost, price, market_value,
                           profit_loss, profit_rate}, ... ],
           "stock_value", "cash", "total_asset",
-          "position_ratio",           # 股票仓位占比 0~1
+          "cash_ratio", "equity_ratio",  # 现金/权益占总资产比例 0~1
           "total_cost", "total_profit_loss", "total_profit_rate",
           "missing_prices": [codes 缺价的],
         }
@@ -58,12 +58,20 @@ def calculate(prices: dict[str, float]) -> dict:
     cash = db.get_cash()
     total = stock_value + cash
     total_pl = stock_value - total_cost
+    for row in rows:
+        row["current_total_ratio"] = round(row["market_value"] / total, 4) if total > 0 else 0.0
+        row["current_equity_ratio"] = (
+            round(row["market_value"] / stock_value, 4) if stock_value > 0 else 0.0
+        )
 
     return {
         "positions": rows,
         "stock_value": round(stock_value, 2),
         "cash": round(cash, 2),
         "total_asset": round(total, 2),
+        "cash_ratio": round(cash / total, 4) if total > 0 else 0.0,
+        "equity_ratio": round(stock_value / total, 4) if total > 0 else 0.0,
+        # 兼容历史快照字段；新代码统一使用 equity_ratio。
         "position_ratio": round(stock_value / total, 4) if total > 0 else 0.0,
         "total_cost": round(total_cost, 2),
         "total_profit_loss": round(total_pl, 2),
@@ -79,14 +87,42 @@ def live_prices(codes: list[str]) -> dict[str, float]:
     return {c: v["price"] for c, v in snap.items() if v.get("price") is not None}
 
 
+def calculate_from_stored_prices(as_of: str | None = None) -> dict:
+    """用数据库中截至指定日期的最近价格计算资产，不发起实时行情请求。
+
+    Dashboard、财富规划等只读页面必须共用这个入口，避免一处使用最新价格重算、
+    另一处读取旧的 portfolio_snapshots，导致同一时刻显示不同的总资产。
+    """
+    d = as_of or _date.today().strftime("%Y-%m-%d")
+    positions = db.get_positions(nonzero=True)
+    prices = {
+        p.code: db.get_price_on_or_before(p.code, d) or p.avg_cost
+        for p in positions
+    }
+    return calculate(prices)
+
+
 def snapshot(prices: dict[str, float], date: str | None = None) -> dict:
-    """算一次资产画像并写入 portfolio_snapshots（每日快照），返回画像。"""
+    """算一次资产画像并写入 portfolio_snapshots（每日快照），返回画像。
+
+    max_drawdown = (今日 total_asset − 历史峰值) / 历史峰值，<=0。历史峰值取
+    "今天之前的历史最大值" 和 "今天自己" 两者中较大的一个，不需要额外维护峰值表。
+    stock_cost 一并存下来，多年后回看某天的收益率不用依赖会被后续交易重算覆盖的
+    portfolio 当前值。
+    """
+    d = date or _date.today().strftime("%Y-%m-%d")
     a = calculate(prices)
+
+    prev_peak = db.max_total_asset_before(d)
+    peak = max(prev_peak, a["total_asset"])
+    max_drawdown = round((a["total_asset"] - peak) / peak, 4) if peak > 0 else 0.0
+
     db.insert_snapshot(PortfolioSnapshot(
-        date=date or _date.today().strftime("%Y-%m-%d"),
-        total_asset=a["total_asset"], stock_value=a["stock_value"], cash=a["cash"],
-        position_ratio=a["position_ratio"], profit_loss=a["total_profit_loss"],
-        profit_rate=a["total_profit_rate"]))
+        date=d, total_asset=a["total_asset"], stock_value=a["stock_value"],
+        stock_cost=a["total_cost"], cash=a["cash"],
+        # portfolio_snapshots.position_ratio 是历史列名，存储含义为权益占总资产比例。
+        position_ratio=a["equity_ratio"], profit_loss=a["total_profit_loss"],
+        profit_rate=a["total_profit_rate"], max_drawdown=max_drawdown))
     return a
 
 
@@ -114,7 +150,7 @@ def format_holdings(a: dict) -> str:
 
 def format_overview(a: dict) -> str:
     """资产总览块。"""
-    ratio = a["position_ratio"] * 100
+    ratio = a["equity_ratio"] * 100
     cash_ratio = 100 - ratio
     return "\n".join([
         "=" * 32, "资产总览", "",

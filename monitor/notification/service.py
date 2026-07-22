@@ -2,21 +2,60 @@
 统一通知接口
 
     send_notification(message, level="INFO")
+    filter_notifiable(signals) / mark_sent(signals)   # 24小时降噪
 
 level ∈ {INFO, WARNING, CRITICAL}。低于 config.NOTIFY_MIN_LEVEL 的不推送（默认只推
 WARNING 及以上），日常不打扰。当前渠道只有 Telegram；未来加渠道只需在这里扩展，
 调用方不变。
+
+降噪规则：同一 (code, signal_type) 组合 24 小时内只推一次——不这样做的话，
+一个持续几天的溢价异常会天天推同一件事，一个月后用户就会关掉通知。
+被降噪掉的信号仍然正常落 signal_history（网页看得到），只是不重复打扰手机。
+调用方（scan.py）负责先用 filter_notifiable() 过滤，发送成功后调 mark_sent()。
 
 通知规则（只在异常时发）：QDII 溢价异常 / 回撤触发 / 仓位异常 / 现金不足 / 定投策略变化。
 这些由 scan 汇总成 message 后调用本函数。
 """
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timedelta
+
 from monitor import config
 from monitor.notification import telegram
 
+logger = logging.getLogger(__name__)
+
 _LEVELS = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
 _ICON = {"INFO": "ℹ️", "WARNING": "⚠️", "CRITICAL": "🚨"}
+_DEDUP_WINDOW = timedelta(hours=24)
+
+
+def filter_notifiable(signals: list[dict]) -> list[dict]:
+    """过滤掉 24 小时内已经推送过的 (code, signal_type) 组合，返回还需要推送的子集。"""
+    from monitor import database as db
+
+    now = datetime.now()
+    out = []
+    for s in signals:
+        code, stype = str(s.get("code")), s.get("type")
+        last = db.get_last_send_time(code, stype)
+        if last:
+            try:
+                if now - datetime.strptime(last, "%Y-%m-%d %H:%M:%S") < _DEDUP_WINDOW:
+                    continue
+            except ValueError:
+                pass  # 时间格式异常时不降噪，宁可多推一次也不漏推
+        out.append(s)
+    return out
+
+
+def mark_sent(signals: list[dict]) -> None:
+    """推送成功后调用，刷新这批信号的降噪时间戳。"""
+    from monitor import database as db
+
+    for s in signals:
+        db.touch_notification_log(str(s.get("code")), s.get("type"))
 
 
 def send_notification(message: str, level: str = "INFO") -> bool:
@@ -34,10 +73,10 @@ def send_notification(message: str, level: str = "INFO") -> bool:
     text = f"{_ICON.get(level, '')} [{level}]\n{message}"
 
     if not config.telegram_configured():
-        print("[通知] 未配置 Telegram（TELEGRAM_BOT_TOKEN/CHAT_ID），以下内容仅打印：")
-        print(text)
+        logger.warning("未配置 Telegram（TELEGRAM_BOT_TOKEN/CHAT_ID），通知未发送：\n%s", text)
         return False
 
     ok = telegram.send(text)
-    print(f"[通知] Telegram 推送{'成功' if ok else '失败'}（{level}）。")
+    log = logger.info if ok else logger.error
+    log("Telegram 推送%s（%s）", "成功" if ok else "失败", level)
     return ok

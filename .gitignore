@@ -1,5 +1,11 @@
 reports/*
 data/*
 monitor_data/*
+logs/*
+.run/
 __pycache__/
 *.pyc
+frontend/node_modules/
+frontend/dist/
+frontend/auto-imports.d.ts
+frontend/components.d.ts
