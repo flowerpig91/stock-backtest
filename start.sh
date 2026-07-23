@@ -28,8 +28,6 @@ if [[ -f "$PID_FILE" ]]; then
   rm -f "$PID_FILE"
 fi
 
-export ETF_ACCESS_TOKEN="123456"
-
 cd "$PROJECT_DIR"
 nohup "$UVICORN" web.main:app --host 0.0.0.0 --port 8000 \
   >>"$LOG_FILE" 2>&1 &

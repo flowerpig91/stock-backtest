@@ -7,7 +7,7 @@ FastAPI 应用入口
 
 启动：
     uvicorn web.main:app --host 127.0.0.1 --port 8000            # 本机自用
-    uvicorn web.main:app --host 0.0.0.0 --port 8000              # 服务器部署（必须设 ETF_ACCESS_TOKEN）
+    uvicorn web.main:app --host 0.0.0.0 --port 8000              # 服务器部署（需配置访问密码）
 
 前端构建产物存在时自动挂载 frontend/dist；不存在时 API 照常可用，
 根路径给一句提示，不至于报 500。
@@ -96,8 +96,8 @@ async def lifespan(app: FastAPI):
     host = _bound_host()
     deps.LOCAL_ONLY = host in ("127.0.0.1", "localhost", "::1")
     if not deps.LOCAL_ONLY and not deps.ACCESS_TOKEN:
-        logger.warning("服务监听在 %s 但未设置 ETF_ACCESS_TOKEN，"
-                       "所有 /api 请求将被拒绝。请设置环境变量后重启。", host)
+        logger.warning("服务监听在 %s 但未配置访问密码，所有 /api 请求将被拒绝。"
+                       "请修改 monitor/config.py 或设置 ETF_ACCESS_TOKEN 后重启。", host)
 
     if os.getenv("ETF_DISABLE_SCHEDULER") != "1":
         _scheduler = _start_scheduler()

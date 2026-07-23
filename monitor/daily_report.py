@@ -89,7 +89,8 @@ def build_row(date: str, code: str, name: str, rt_price: float | None,
     return row
 
 
-def build_range_metric_rows(date: str, code: str, df) -> list[dict]:
+def build_range_metric_rows(date: str, code: str, df,
+                            current_price: float | None = None) -> list[dict]:
     """60d/120d/250d/52w 四个窗口的画像，统一进 range_metrics。df 为空时返回空列表。"""
     if df is None or df.empty:
         return []
@@ -102,23 +103,30 @@ def build_range_metric_rows(date: str, code: str, df) -> list[dict]:
             r = compute_trading_day_range(df, trading_days=days, ticker=code)
         except Exception:  # noqa: BLE001
             continue
-        out.append(_range_row(date, code, range_type, r))
+        out.append(_range_row(date, code, range_type, r, current_price))
 
     try:
         r52 = compute_52w_range(df, ticker=code)
-        out.append(_range_row(date, code, "52w", r52))
+        out.append(_range_row(date, code, "52w", r52, current_price))
     except Exception:  # noqa: BLE001
         pass
     return out
 
 
-def _range_row(date: str, code: str, range_type: str, r: dict) -> dict:
+def _range_row(date: str, code: str, range_type: str, r: dict,
+               current_price: float | None = None) -> dict:
+    current = float(current_price) if current_price is not None else float(r["current"])
+    high = max(float(r["high"]), current)
+    low = min(float(r["low"]), current)
+    span = high - low
     return {
         "date": date, "code": code, "range_type": range_type,
-        "high": r["high"], "high_date": str(r["high_date"])[:10],
-        "low": r["low"], "low_date": str(r["low_date"])[:10],
-        "current": r["current"], "pct_from_high": r["pct_from_high"],
-        "pct_above_low": r["pct_above_low"], "position_pct": r["position_pct"],
+        "high": high, "high_date": date if current > float(r["high"]) else str(r["high_date"])[:10],
+        "low": low, "low_date": date if current < float(r["low"]) else str(r["low_date"])[:10],
+        "current": current,
+        "pct_from_high": round((current / high - 1) * 100, 2) if high else None,
+        "pct_above_low": round((current / low - 1) * 100, 2) if low else None,
+        "position_pct": round((current - low) / span * 100, 2) if span else 100.0,
     }
 
 

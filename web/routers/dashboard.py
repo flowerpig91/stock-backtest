@@ -31,14 +31,18 @@ def get_dashboard() -> dict:
     cash_plan = cash_defense.evaluate_cash_plan(asset["cash"])
 
     name_by_code = {e.code: e.name for e in db.all_etf_info()}
-    reports = [r for r in db.get_daily_reports(days=7) if r["date"] == today]
-    opportunity = {r["code"] for r in reports
+    recent_reports = db.get_daily_reports(days=30)
+    reports = [r for r in recent_reports if r["date"] == today]
+    guide_reports = _latest_report_per_code(recent_reports)
+    opportunity = {r["code"] for r in guide_reports
                    if r["position_zone"] in ("low", "extreme")}
     allocation = alloc_mod.evaluate_allocation(
         asset, db.all_asset_allocation(), name_by_code, opportunity)
 
     discipline_stats = disc.compute_discipline(period="ytd")
-    guide = _investment_guide(reports, asset, cash, cash_plan, name_by_code)
+    # 定时扫描通常在交易时段执行。扫描前也应能展示今日计划与规则，因此规则指南
+    # 回退到每只标的最近一次落库报告；状态卡仍只展示当天扫描结果。
+    guide = _investment_guide(guide_reports, asset, cash, cash_plan, name_by_code)
 
     return {
         "as_of": today,
@@ -58,6 +62,16 @@ def get_dashboard() -> dict:
     }
 
 
+def _latest_report_per_code(reports: list[dict]) -> list[dict]:
+    """从按任意顺序传入的报告中，为每只标的保留日期最新的一条。"""
+    latest: dict[str, dict] = {}
+    for report in reports:
+        code = report["code"]
+        if code not in latest or report.get("date", "") > latest[code].get("date", ""):
+            latest[code] = report
+    return [latest[code] for code in sorted(latest)]
+
+
 def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: dict,
                       name_by_code: dict[str, str]) -> dict:
     """准备事实输入，最终判断全部委托给 portfolio_advice 规则引擎。"""
@@ -73,6 +87,12 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
     due_codes = {code for code, plan in raw_plans.items()
                  if is_plan_due_on(plan, _date.today())}
     targets = {t["code"]: t for t in db.all_asset_allocation()}
+    report_by_code = {r["code"]: r for r in reports}
+    # 规则匹配的对象来自当前配置，而不是依赖“今天是否已经生成报告”。这样新的一天
+    # 在定时扫描前、以及新建计划暂时没有日报时，都不会得到一块空白区域。
+    configured_codes = (
+        set(report_by_code) | set(raw_plans) | set(targets) | set(db.watchlist_codes())
+    )
     opportunity_codes = {
         r["code"] for r in reports if r.get("position_zone") in ("low", "extreme")
     }
@@ -94,8 +114,8 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
     premium_risks = []
     boosted_count = 0
 
-    for report in reports:
-        code = report["code"]
+    for code in sorted(configured_codes):
+        report = report_by_code.get(code)
         metric_rows = db.get_range_metrics(code, range_type="52w", limit=1)
         metric = metric_rows[0] if metric_rows else {}
         pct = metric.get("pct_from_high")
@@ -145,6 +165,10 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
         advice.update({"zone": decision["zone"], "zone_label": decision["label"],
                        "pct_from_high": pct, "execution": advice["explanation"],
                        "final_amount": advice["suggested_amount"],
+                       "report_date": report.get("date") if report else None,
+                       "using_previous_report": bool(
+                           report and report.get("date") != _date.today().strftime("%Y-%m-%d")
+                       ),
                        "premium_paused": advice["action"] in (
                            "wait_for_premium", "pause_extra_purchase"
                        )})
@@ -221,7 +245,20 @@ def _today_plan(reports: list[dict], name_by_code: dict,
 
         code = plan["code"]
         advice = advice_by_code.get(code)
-        if advice is None or (plan.get("normal_amount") or 0) <= 0:
+        normal_amount = plan.get("normal_amount") or 0
+        if normal_amount <= 0:
+            continue
+
+        # 行情/规则数据缺失不能改变“今天是执行日”这个事实。保留基础计划并明确提示
+        # 数据待更新，避免页面误报“今天不是任何计划的执行日”。
+        if advice is None:
+            out.append({
+                "code": code, "name": name_by_code.get(code, code),
+                "normal_amount": normal_amount, "amount": normal_amount,
+                "boosted": False, "status": "数据待更新",
+                "reason": "今天是计划执行日；规则数据尚未生成，暂按基础定投金额展示。",
+                "action": "data_pending", "reason_codes": ["market_data_pending"],
+            })
             continue
 
         blocked = advice["action"] in {
@@ -230,7 +267,7 @@ def _today_plan(reports: list[dict], name_by_code: dict,
         status = "建议暂停" if blocked else "待执行"
 
         out.append({"code": code, "name": name_by_code.get(code, code),
-                    "normal_amount": plan["normal_amount"],
+                    "normal_amount": normal_amount,
                     "amount": advice["suggested_amount"],
                     "boosted": advice["final_multiplier"] > 1.0,
                     "status": status, "reason": advice["explanation"],

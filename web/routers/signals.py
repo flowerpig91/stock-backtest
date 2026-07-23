@@ -28,7 +28,20 @@ def ack_signal(signal_id: int, body: SignalAckIn) -> dict:
 @router.get("/daily-report")
 def daily_report(days: int = Query(default=30, le=365),
                  code: str | None = None) -> list[dict]:
-    return db.get_daily_reports(days=days, code=code)
+    rows = db.get_daily_reports(days=days, code=code)
+    # 保留原字段，并补充四个周期的“距高点”值供每日报告直接比较。
+    metric_cache: dict[str, dict[tuple[str, str], float | None]] = {}
+    for row in rows:
+        item_code = row["code"]
+        if item_code not in metric_cache:
+            metrics = db.get_range_metrics(item_code, limit=2000)
+            metric_cache[item_code] = {
+                (m["date"], m["range_type"]): m.get("pct_from_high") for m in metrics
+            }
+        values = metric_cache[item_code]
+        for range_type in ("60d", "120d", "250d", "52w"):
+            row[f"pct_from_high_{range_type}"] = values.get((row["date"], range_type))
+    return rows
 
 
 @router.get("/range-metrics")

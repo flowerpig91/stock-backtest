@@ -63,27 +63,26 @@ def analyze_premium(current_rate: float | None, history: list[float],
     percentile = stats["percentile"]
     if percentile <= config.low_percentile:
         relative = "historical_low"
-    elif percentile <= config.elevated_percentile:
+    elif percentile < 50.0:
         relative = "normal"
-    elif percentile <= config.high_percentile:
+    elif percentile < config.elevated_percentile:
         relative = "elevated"
-    elif percentile <= config.extreme_percentile:
+    elif percentile <= config.high_percentile:
         relative = "historical_high"
     else:
         relative = "extreme"
 
-    if relative == "extreme" or absolute == "extreme":
-        final = "extreme"
-    elif absolute == "high":
-        final = "historical_high"
-    elif relative in ("historical_high", "elevated") or absolute == "warning":
-        final = "elevated"
-    elif relative == "historical_low" and absolute == "normal":
-        final = "historical_low"
-    else:
-        final = "normal"
-    source = "combined" if relative != "normal" or absolute != "normal" else "historical_percentile"
-    return _result(current, values, config, relative, absolute, final, source, "ok", stats)
+    # 绝对溢价是风险主判断；历史分位只描述“相对近期处于什么位置”，不能把
+    # 0.29% 这类低绝对溢价仅因 P93 就升级成极端风险。
+    final = {"normal": "normal", "warning": "elevated",
+             "high": "historical_high", "extreme": "extreme"}[absolute]
+    absolute_score = {"normal": 0.0, "warning": 35.0,
+                      "high": 70.0, "extreme": 100.0}[absolute]
+    percentile_score = _percentile_score(percentile)
+    premium_score = round(absolute_score * .7 + percentile_score * .3, 1)
+    return _result(current, values, config, relative, absolute, final,
+                   "absolute_with_historical_context", "ok", stats,
+                   premium_score=premium_score)
 
 
 def analyze_code(code: str, current_rate: float | None = None,
@@ -127,19 +126,50 @@ def _quantile(values: list[float], q: float) -> float | None:
 
 def _absolute_status(rate: float, c: PremiumAnalysisConfig) -> str:
     if rate < 0: return "discount"
-    if rate >= c.absolute_extreme: return "extreme"
-    if rate >= c.absolute_high: return "high"
-    if rate >= c.absolute_warning: return "warning"
+    if rate > c.absolute_extreme: return "extreme"
+    if rate > c.absolute_high: return "high"
+    if rate > c.absolute_warning: return "warning"
     return "normal"
 
 
+def _percentile_score(percentile: float | None) -> float:
+    if percentile is None or percentile < 50: return 0.0
+    if percentile < 75: return 35.0
+    if percentile <= 90: return 70.0
+    return 100.0
+
+
 def _result(current, values, config, relative, absolute, final, source, data_status,
-            stats=None) -> dict:
+            stats=None, premium_score: float | None = None) -> dict:
     s = stats or _stats(values, float(current or 0))
-    return {"current_rate": round(float(current), 2) if current is not None else None,
+    current_value = round(float(current), 2) if current is not None else None
+    percentile = s.get("percentile")
+    if premium_score is None and current is not None:
+        absolute_score = {"discount": 0.0, "normal": 0.0, "warning": 35.0,
+                          "high": 70.0, "extreme": 100.0,
+                          "data_invalid": 100.0}.get(absolute, 0.0)
+        premium_score = round(absolute_score * .7 + _percentile_score(percentile) * .3, 1)
+    absolute_label = {"discount": "折价", "normal": "正常", "warning": "关注",
+                      "high": "高风险", "extreme": "极端", "data_invalid": "数据异常"}.get(
+        absolute, absolute)
+    historical_label = ("样本不足" if percentile is None else "正常"
+                        if percentile < 50 else "近期偏高" if percentile < 75
+                        else "历史高位" if percentile <= 90 else "历史极高")
+    if absolute == "normal" and percentile is not None and percentile >= 75:
+        explanation = "历史位置偏高，但当前绝对溢价仍在该ETF正常范围内"
+    elif absolute in ("high", "extreme"):
+        explanation = "当前绝对溢价已明显偏高，历史位置仅作为辅助参考"
+    else:
+        explanation = f"当前绝对溢价为{absolute_label}，结合历史位置判断"
+    return {"current_rate": current_value,
             **{k: round(v, 3) if isinstance(v, float) else v for k, v in s.items()},
             "relative_status": relative, "absolute_status": absolute,
             "final_status": final, "threshold_source": source, "data_status": data_status,
+            "premium_score": premium_score, "absolute_label": absolute_label,
+            "historical_label": historical_label, "explanation": explanation,
             "allow_base_at_historical_high": config.allow_base_at_historical_high,
-            "thresholds": {"warning": config.absolute_warning, "high": config.absolute_high,
+            "thresholds": {"normal_max": config.absolute_warning,
+                           "warning_max": config.absolute_high,
+                           "danger_max": config.absolute_extreme,
+                           "warning": config.absolute_warning, "high": config.absolute_high,
                            "extreme": config.absolute_extreme}}

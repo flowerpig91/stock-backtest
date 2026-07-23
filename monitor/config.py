@@ -94,18 +94,28 @@ LOG_LEVEL = "INFO"
 LOG_BACKUP_COUNT = 30             # 每天零点归档，保留最近 30 天
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 
-# ─────────────────────── 通知（仅 Telegram）─────────────────────────
-# 真正的密钥只走环境变量，不进数据库、不进代码仓库：
-#   export TELEGRAM_BOT_TOKEN="123456:ABC..."
-#   export TELEGRAM_CHAT_ID="123456789"（也可以改用下面的 system_config 存，见 chat_id()）
-# 未配置时通知自动降级为"打印到终端"，不影响扫描。
-TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
-_TELEGRAM_CHAT_ID_ENV = os.getenv("TELEGRAM_CHAT_ID", "")
+# ─────────────────────── 登录与通知配置 ─────────────────────────────
+# 可直接在这里配置，适合单机/Linux 简单部署。环境变量仍拥有更高优先级，方便
+# systemd、Docker 等部署方式覆盖。修改后需要重启服务。
+#
+# 注意：此文件若会提交到公开仓库，请不要填写真实密钥，改用环境变量。
+WEB_ACCESS_TOKEN = "flowerpig"             # Web 登录密码；留空时本机访问无需密码
+TELEGRAM_BOT_TOKEN_CONFIG = "8837437907:AAH-YSkmppMw1mu4lxkuku2-gb5e5WZc7nA"          # 例如：123456789:AAExampleToken
+TELEGRAM_CHAT_ID_CONFIG = "-1004466214362"            # 例如：123456789
+
+TELEGRAM_BOT_TOKEN = os.getenv(
+    "TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN_CONFIG).strip()
+_TELEGRAM_CHAT_ID_ENV = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
 
 def telegram_chat_id() -> str:
     """chat_id 不是密钥（知道了也做不了坏事，只是个收件地址），
-    优先读 system_config（可在设置页改），读不到/建库前退回环境变量。"""
+    优先级：环境变量 > 本配置文件 > 数据库旧配置。简单部署直接修改上面的
+    TELEGRAM_CHAT_ID_CONFIG 即可，避免数据库旧值意外覆盖配置文件。"""
+    if _TELEGRAM_CHAT_ID_ENV:
+        return _TELEGRAM_CHAT_ID_ENV
+    if TELEGRAM_CHAT_ID_CONFIG.strip():
+        return TELEGRAM_CHAT_ID_CONFIG.strip()
     try:
         from monitor import database as db
         v = db.get_system_config("telegram_chat_id")
@@ -113,7 +123,7 @@ def telegram_chat_id() -> str:
             return v
     except Exception:  # noqa: BLE001  数据库不可用（如首次建库前）时静默回落
         pass
-    return _TELEGRAM_CHAT_ID_ENV
+    return ""
 
 
 # 兼容旧引用：TELEGRAM_CHAT_ID 作为属性访问时其实希望是"当前生效值"，

@@ -192,6 +192,11 @@ CREATE TABLE IF NOT EXISTS premium_history (
     level         TEXT,
     source        TEXT,
     data_status   TEXT DEFAULT 'ok',
+    avg_180       REAL,
+    median_180    REAL,
+    p75_180       REAL,
+    p90_180       REAL,
+    percentile_180 REAL,
     created_at    TEXT,
     updated_at    TEXT
 );
@@ -313,6 +318,11 @@ _ADDED_COLUMNS = [
     ("premium_history", "created_at", "TEXT"),
     ("premium_history", "updated_at", "TEXT"),
     ("premium_history", "unit_nav", "REAL"),
+    ("premium_history", "avg_180", "REAL"),
+    ("premium_history", "median_180", "REAL"),
+    ("premium_history", "p75_180", "REAL"),
+    ("premium_history", "p90_180", "REAL"),
+    ("premium_history", "percentile_180", "REAL"),
 ]
 
 
@@ -353,6 +363,8 @@ def init_db() -> None:
     seed_strategy_config()
     seed_investment_plan()
     seed_watchlist()
+    seed_premium_thresholds()
+    backfill_premium_statistics()
 
 
 # ─────────────────────────── 种子数据 ──────────────────────────────
@@ -421,6 +433,22 @@ def seed_strategy_config() -> None:
                 conn.execute(
                     "INSERT OR IGNORE INTO strategy_config(strategy_name,param_name,param_value)"
                     " VALUES(?,?,?)", (strat, pname, pval))
+
+
+def seed_premium_thresholds() -> None:
+    """每只 QDII 的绝对溢价区间：正常上限、关注上限、高风险上限。"""
+    defaults = {
+        "513050": (2.0, 5.0, 8.0),
+        "513100": (5.0, 8.0, 10.0),
+        "513650": (3.0, 5.0, 8.0),
+        "513500": (3.0, 5.0, 8.0),
+    }
+    with get_conn() as conn:
+        for code, thresholds in defaults.items():
+            conn.execute(
+                "INSERT OR IGNORE INTO qdii_premium_thresholds"
+                "(code,warning,high,extreme) VALUES(?,?,?,?)",
+                (code, *thresholds))
 
 
 def seed_investment_plan() -> None:
@@ -905,6 +933,42 @@ def record_premium(date: str, code: str, market_price, iopv, premium_pct,
             " source=excluded.source,data_status=excluded.data_status,updated_at=excluded.updated_at",
             (date, code, market_price, iopv, unit_nav, premium_pct, level, source,
              data_status, now, now))
+        _update_premium_stats(conn, date, code)
+
+
+def _update_premium_stats(conn, date: str, code: str) -> None:
+    """保存该日期向前180天的统计快照，历史回补时也能形成当时可见的滚动统计。"""
+    rows = conn.execute(
+        "SELECT premium_pct FROM premium_history WHERE code=? AND date<=?"
+        " AND date>=date(?, '-180 days') AND premium_pct IS NOT NULL"
+        " AND COALESCE(data_status,'ok')='ok' ORDER BY premium_pct",
+        (code, date, date)).fetchall()
+    values = [float(row["premium_pct"]) for row in rows]
+    current_row = conn.execute(
+        "SELECT premium_pct FROM premium_history WHERE code=? AND date=?",
+        (code, date)).fetchone()
+    if not values or not current_row or current_row["premium_pct"] is None:
+        return
+    import statistics
+    from monitor.strategy.premium_analysis import _quantile
+    current = float(current_row["premium_pct"])
+    conn.execute(
+        "UPDATE premium_history SET avg_180=?,median_180=?,p75_180=?,p90_180=?,"
+        " percentile_180=? WHERE code=? AND date=?",
+        (statistics.fmean(values), _quantile(values, .5), _quantile(values, .75),
+         _quantile(values, .9), sum(v <= current for v in values) / len(values) * 100,
+         code, date))
+
+
+def backfill_premium_statistics() -> None:
+    """为迁移前已有的有效溢价记录补齐180日滚动统计；已有统计时不重复计算。"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT code,date FROM premium_history WHERE premium_pct IS NOT NULL"
+            " AND COALESCE(data_status,'ok')='ok' AND percentile_180 IS NULL"
+            " ORDER BY code,date").fetchall()
+        for row in rows:
+            _update_premium_stats(conn, row["date"], row["code"])
 
 
 def get_premium_history(code: str, days: int = 365) -> list[dict]:
@@ -938,7 +1002,11 @@ def get_premium_thresholds(code: str | None) -> dict | None:
         row = conn.execute(
             "SELECT warning,high,extreme FROM qdii_premium_thresholds WHERE code=?",
             (code,)).fetchone()
-    return dict(row) if row else None
+    if not row:
+        return None
+    value = dict(row)
+    return {**value, "normal_max": value["warning"],
+            "warning_max": value["high"], "danger_max": value["extreme"]}
 
 
 def set_premium_thresholds(code: str, warning: float, high: float,
@@ -1028,8 +1096,20 @@ def get_market_state(date: str | None = None) -> dict | None:
 # ─────────────────────────── signal_history ──────────────────────────
 
 def record_signal(code: str, signal_type: str, level: str, reason: str,
-                  signal_value: float | None = None) -> None:
+                  signal_value: float | None = None,
+                  replace_same_day: bool = False) -> None:
     with get_conn() as conn:
+        if replace_same_day:
+            row = conn.execute(
+                "SELECT id FROM signal_history WHERE code=? AND signal_type=?"
+                " AND substr(ts,1,10)=? ORDER BY id DESC LIMIT 1",
+                (code, signal_type, _today())).fetchone()
+            if row:
+                conn.execute(
+                    "UPDATE signal_history SET ts=?,level=?,signal_value=?,reason=?,"
+                    " strategy_version=? WHERE id=?",
+                    (_now(), level, signal_value, reason, STRATEGY_VERSION, row["id"]))
+                return
         conn.execute(
             "INSERT INTO signal_history(ts,code,signal_type,level,signal_value,reason,strategy_version)"
             " VALUES(?,?,?,?,?,?,?)",

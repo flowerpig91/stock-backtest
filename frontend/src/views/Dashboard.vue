@@ -200,10 +200,13 @@ onMounted(load)
                   仓位 · {{ item.position_status_label }}
                 </el-tag>
                 <span v-if="item.premium_analysis && item.premium_rate != null" class="muted">
-                  溢价 {{ item.premium_rate }}% ·
-                  {{ item.premium_analysis.percentile != null ? item.premium_analysis.percentile + '%分位' : '样本不足' }} ·
+                  溢价 {{ item.premium_rate }}% · {{ item.premium_analysis.absolute_label }} ·
+                  历史{{ item.premium_analysis.percentile != null ? item.premium_analysis.percentile + '%分位' : '样本不足' }} ·
                   {{ PREMIUM_STATUS_LABEL[item.premium_analysis.final_status] ?? item.premium_analysis.final_status }}
                 </span>
+                <el-tag v-if="item.using_previous_report" size="small" type="info" effect="plain">
+                  数据截至 {{ item.report_date }}
+                </el-tag>
                 <b class="guide-execution" :class="item.premium_paused ? 'pnl-down' : ''">
                   {{ ACTION_LABEL[item.action] ?? item.action }}
                   <template v-if="item.suggested_amount > 0"> {{ money(item.suggested_amount) }}</template>
@@ -256,6 +259,9 @@ onMounted(load)
                 P90 {{ item.premium_analysis.p90 }}%。这里只判断场内价格相对净值的偏离，
                 不代表指数本身低估。
               </div>
+              <div v-if="item.premium_analysis" class="guide-explanation">
+                溢价判断：{{ item.premium_analysis.explanation }}（绝对水平权重70%，历史位置权重30%）
+              </div>
               <div class="guide-explanation">综合：{{ item.explanation }}</div>
               <div v-if="item.reason_codes?.length" class="muted">
                 规则代码：{{ item.reason_codes.join(' · ') }}
@@ -302,7 +308,7 @@ onMounted(load)
               <span>今日定投计划</span>
               <span class="muted">　系统只做展示与建议，不代替券商执行</span>
             </template>
-            <el-table :data="d.today_plan" size="small" empty-text="今天不是任何计划的执行日">
+            <el-table :data="d.today_plan" size="small" empty-text="今天没有启用的定投计划">
               <el-table-column prop="name" label="标的" min-width="130">
                 <template #default="{ row }">
                   {{ row.name }}<span class="muted">　{{ row.code }}</span>
@@ -318,7 +324,7 @@ onMounted(load)
               </el-table-column>
               <el-table-column label="状态" width="100">
                 <template #default="{ row }">
-                  <el-tag :type="row.status === '建议暂停' ? 'warning' : 'success'" size="small">
+                  <el-tag :type="row.status === '待执行' ? 'success' : 'warning'" size="small">
                     {{ row.status }}
                   </el-tag>
                 </template>

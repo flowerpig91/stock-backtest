@@ -92,11 +92,11 @@ async function loadDetail(code: string) {
   premium.value = pm
 }
 
-async function backfillPremium() {
+async function backfillPremium(days = 183) {
   if (!selectedCode.value) return
   premiumBackfilling.value = true
   try {
-    const result = await api.backfillPremium(selectedCode.value, 183)
+    const result = await api.backfillPremium(selectedCode.value, days)
     ElMessage.success(selectedIsQdii.value
       ? `已回补 ${result.written} 个溢价和净值样本`
       : `已回补 ${result.written} 个单位净值样本`)
@@ -223,9 +223,24 @@ onMounted(async () => {
               <el-tag v-else type="info" size="small">缺价</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="52周位置" width="100" align="right">
+          <el-table-column label="短期位置" width="105" align="right">
             <template #default="{ row }">
-              {{ row.range_position_pct != null ? row.range_position_pct + '%' : '—' }}
+              {{ row.pct_from_high_60d != null ? row.pct_from_high_60d + '%' : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="中期位置" width="105" align="right">
+            <template #default="{ row }">
+              {{ row.pct_from_high_120d != null ? row.pct_from_high_120d + '%' : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="长期位置" width="105" align="right">
+            <template #default="{ row }">
+              {{ row.pct_from_high_250d != null ? row.pct_from_high_250d + '%' : '—' }}
+            </template>
+          </el-table-column>
+          <el-table-column label="52周参考" width="105" align="right">
+            <template #default="{ row }">
+              {{ row.pct_from_high_52w != null ? row.pct_from_high_52w + '%' : '—' }}
             </template>
           </el-table-column>
           <el-table-column label="价格位置" width="110">
@@ -306,7 +321,7 @@ onMounted(async () => {
           <el-col :span="12">
             <el-card shadow="never" style="height: 100%">
               <template #header>
-                <div style="display: flex; align-items: center; gap: 8px">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
                   <span>{{ selectedIsQdii ? 'QDII 场内溢价与单位净值' : 'ETF 单位净值' }}</span>
                   <span v-if="selectedIsQdii && premium?.anomaly" class="muted">
                     当前 {{ premium.anomaly.current_pct ?? '—' }}% ·
@@ -314,10 +329,15 @@ onMounted(async () => {
                     异常程度 {{ premium.anomaly.anomaly }}
                   </span>
                   <div style="flex: 1" />
+                  <el-button size="small" plain
+                             :loading="premiumBackfilling"
+                             @click="backfillPremium(183)">
+                    {{ selectedIsQdii ? '获取近半年溢价和净值' : '获取近半年净值' }}
+                  </el-button>
                   <el-button size="small" type="primary" plain
                              :loading="premiumBackfilling"
-                             @click="backfillPremium">
-                    {{ selectedIsQdii ? '获取近半年溢价和净值' : '获取近半年净值' }}
+                             @click="backfillPremium(365)">
+                    {{ selectedIsQdii ? '获取近一年溢价和净值' : '获取近一年净值' }}
                   </el-button>
                 </div>
               </template>
@@ -340,8 +360,15 @@ onMounted(async () => {
                 <el-descriptions-item label="综合状态">
                   {{ PREMIUM_STATUS_TEXT[premium.analysis.final_status] ?? premium.analysis.final_status }}
                 </el-descriptions-item>
+                <el-descriptions-item label="绝对溢价">
+                  {{ premium.analysis.current_rate ?? '—' }}% · {{ premium.analysis.absolute_label }}
+                </el-descriptions-item>
+                <el-descriptions-item label="综合评分">
+                  {{ premium.analysis.premium_score ?? '—' }}
+                </el-descriptions-item>
                 <el-descriptions-item label="180日分位">
                   {{ premium.analysis.percentile != null ? premium.analysis.percentile + '%' : '—' }}
+                  · {{ premium.analysis.historical_label }}
                 </el-descriptions-item>
                 <el-descriptions-item label="有效样本">
                   {{ premium.analysis.sample_count }}
@@ -349,6 +376,9 @@ onMounted(async () => {
                 <el-descriptions-item label="中位数">{{ premium.analysis.median ?? '—' }}%</el-descriptions-item>
                 <el-descriptions-item label="P75">{{ premium.analysis.p75 ?? '—' }}%</el-descriptions-item>
                 <el-descriptions-item label="P90">{{ premium.analysis.p90 ?? '—' }}%</el-descriptions-item>
+                <el-descriptions-item label="判断说明" :span="3">
+                  {{ premium.analysis.explanation }}
+                </el-descriptions-item>
               </el-descriptions>
             </el-card>
           </el-col>
@@ -373,7 +403,11 @@ onMounted(async () => {
           <el-table-column prop="signal_value" label="触发值" width="90" align="right">
             <template #default="{ row }">{{ row.signal_value ?? '—' }}</template>
           </el-table-column>
-          <el-table-column prop="reason" label="原因" min-width="320" />
+          <el-table-column prop="reason" label="综合判断与建议" min-width="440">
+            <template #default="{ row }">
+              <span class="signal-reason">{{ row.reason }}</span>
+            </template>
+          </el-table-column>
           <el-table-column prop="strategy_version" label="规则版本" width="95" />
           <el-table-column label="确认" width="160">
             <template #default="{ row }">
@@ -500,6 +534,13 @@ onMounted(async () => {
     </el-tabs>
   </div>
 </template>
+
+<style scoped>
+.signal-reason {
+  white-space: pre-line;
+  line-height: 1.65;
+}
+</style>
 
 <style scoped>
 .review-toolbar {

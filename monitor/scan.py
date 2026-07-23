@@ -30,11 +30,16 @@ from monitor.strategy.premium import evaluate_premium
 from monitor.strategy.drawdown import evaluate_drawdown
 from monitor.strategy import discipline as disc
 from monitor.strategy import cash_defense, allocation, dca_plan
+from monitor.strategy.opportunity_score import evaluate_opportunity
+from monitor.strategy.premium_analysis import analyze_code
 
 logger = logging.getLogger(__name__)
 
 # 各类信号的通知级别（只有 WARNING/CRITICAL 会实际推送）
 _NOTIFY_LEVEL = {
+    ("asset", "opportunity_3"): "CRITICAL",
+    ("asset", "opportunity_2"): "WARNING",
+    ("asset", "opportunity_1"): "WARNING",
     ("premium", "strong"): "CRITICAL",
     ("premium", "red"): "WARNING",
     ("drawdown", "opportunity"): "WARNING",
@@ -101,13 +106,14 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
 
         # 每日结论（position_zone / attention_level / 估值），price_status 内部处理缺价
         report_row = daily_report.build_row(today, code, name, rt_price, drawdown, premium)
-        range_rows = daily_report.build_range_metric_rows(today, code, df)
+        range_rows = daily_report.build_range_metric_rows(today, code, df, rt_price)
         status_card = daily_report.build_status_card(report_row, premium, rsi)
 
         item = {"code": code, "name": name, "region": watch["region"],
                 "qdii": watch["qdii"], "snapshot": snap, "rsi": rsi,
                 "premium": premium, "drawdown": drawdown, "discipline": discipline,
-                "report_row": report_row, "status_card": status_card}
+                "report_row": report_row, "range_metrics": range_rows,
+                "status_card": status_card}
         items.append(item)
         daily_rows.append(report_row)
 
@@ -116,8 +122,6 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
             daily_report.persist(report_row, range_rows)
             if premium is not None:
                 premium_monitor.record(today, code, premium)
-
-        signals.extend(_item_signals(item, premium, record))
 
     if record:
         market_state = daily_report.compute_market_state(daily_rows, today)
@@ -144,12 +148,23 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
 
     targets = db.all_asset_allocation()
     alloc = allocation.evaluate_allocation(asset, targets, name_by_code, opportunity_codes)
-    for a in alloc:
-        if a["state"] == "over":
-            signals.append(_mk_signal("allocation", "over", a["name"], a["code"],
-                                      f"{a['name']} 当前市值 {a['current_market_value']:,.0f} 已超过"
-                                      f"最终目标 {a['target_total_amount']:,.0f} — {a['action']}",
-                                      record, value=a["target_completion_ratio"]))
+    # 每只 ETF 只形成一条资产级综合信号，合并回撤、仓位、现金与溢价。
+    alloc_by_code = {row["code"]: row for row in alloc}
+    cash_status = {"red": "insufficient", "yellow": "tight", "normal": "sufficient",
+                   "green": "abundant"}.get(cash.get("level"), "unknown")
+    for item in items:
+        code = item["code"]
+        ranges = {row["range_type"]: row for row in item.get("range_metrics", [])}
+        allocation_row = alloc_by_code.get(code, {})
+        premium_analysis = analyze_code(
+            code, item["premium"].get("premium_pct") if item.get("premium") else None
+        ) if item.get("qdii") else None
+        composite = evaluate_opportunity(
+            ranges, allocation_row.get("target_progress_status", "target_unavailable"),
+            cash_status, premium_analysis)
+        item["opportunity"] = composite
+        if _should_record_asset_signal(composite):
+            signals.append(_asset_signal(item, composite, record))
 
     # ── 定投计划 + 投资纪律 ──
     plan = dca_plan.build_plan(zone_by_code, name_by_code)
@@ -195,40 +210,32 @@ def run_overnight_scan(codes: tuple[str, ...] = ("QQQ", "SPY")) -> dict:
 
 # ─────────────────────────── 信号 ──────────────────────────────────
 
-def _item_signals(item: dict, premium: dict | None, record: bool) -> list[dict]:
-    """逐只标的的溢价 / 回撤 / 纪律信号。"""
-    out = []
-    code, name = item["code"], item["name"]
+def _should_record_asset_signal(result: dict) -> bool:
+    return (result["level"] > 0 or bool(result["risks"])
+            or result["position_status"] in ("far_below_target_amount",
+                                               "above_target_amount"))
 
-    prem = item["premium"]
-    if prem and prem["level"] in ("red", "strong"):
-        anomaly = premium_monitor.premium_anomaly(code, prem["premium_pct"])
-        extra = f"（近一年均值 {anomaly['avg_pct']}%，异常程度：{anomaly['anomaly']}）" \
-            if anomaly["avg_pct"] is not None else ""
-        out.append(_mk_signal("premium", prem["level"], name, code,
-                              f"{name} 溢价 {prem['premium_pct']:+.2f}%（{prem['label']}）"
-                              f"{extra} — {prem['action']}",
-                              record, value=prem["premium_pct"]))
 
-    dd = item["drawdown"]
-    if not dd.get("error") and dd.get("zone") in config.DRAWDOWN_ALERT_KEYS:
-        out.append(_mk_signal("drawdown", dd["zone"], name, code,
-                              f"{name} 距 52 周高点 {dd['pct_from_high']:+.1f}%（{dd['label']}）— {dd['action']}",
-                              record, value=dd["pct_from_high"]))
-
-    d = item["discipline"]
-    if d["state"] in ("chase_high", "panic_opportunity"):
-        out.append(_mk_signal("discipline", d["state"], name, code,
-                              f"{name} {d['label']}（RSI {d['rsi']}）— {d['action']}",
-                              record, value=d["rsi"]))
-    return out
+def _asset_signal(item: dict, result: dict, record: bool) -> dict:
+    stars = "⭐" * result["level"] if result["level"] else "—"
+    reason_lines = [f"{item['name']}｜{result['market_state_label']}｜机会 {stars}",
+                    *[f"✓ {text}" for text in result["reasons"]],
+                    *[f"⚠ {text}" for text in result["risks"]],
+                    f"建议：{result['action']}"]
+    reason = "\n".join(reason_lines)
+    signal = _mk_signal("asset", result["level_key"], item["name"], item["code"],
+                        reason, record, value=result["score"], replace_same_day=True)
+    signal["opportunity"] = result
+    return signal
 
 
 def _mk_signal(stype: str, level: str, name: str, code, reason: str,
-               record: bool, value: float | None = None) -> dict:
+               record: bool, value: float | None = None,
+               replace_same_day: bool = False) -> dict:
     notify_level = _NOTIFY_LEVEL.get((stype, level), "INFO")
     if record:
-        db.record_signal(str(code), stype, level, reason, signal_value=value)
+        db.record_signal(str(code), stype, level, reason, signal_value=value,
+                         replace_same_day=replace_same_day)
     return {"type": stype, "level": level, "name": name, "code": code,
             "reason": reason, "notify_level": notify_level}
 

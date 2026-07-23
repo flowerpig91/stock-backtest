@@ -34,6 +34,19 @@ class PremiumStorageTests(unittest.TestCase):
                 self.assertEqual(rows[0]["premium_pct"], 8.0)
                 self.assertEqual(rows[0]["source"], "second")
 
+                stats = sqlite.get_premium_history("513100", days=365)[0]
+                self.assertEqual(stats["avg_180"], 8.0)
+                self.assertEqual(stats["median_180"], 8.0)
+                self.assertEqual(stats["percentile_180"], 100.0)
+
+    def test_default_thresholds_are_etf_specific(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(sqlite, "DB_PATH", Path(directory) / "thresholds.db"):
+                sqlite.init_db()
+                self.assertEqual(sqlite.get_premium_thresholds("513050")["normal_max"], 2.0)
+                self.assertEqual(sqlite.get_premium_thresholds("513100")["normal_max"], 5.0)
+                self.assertEqual(sqlite.get_premium_thresholds("513650")["danger_max"], 8.0)
+
     def test_historical_unit_nav_is_stored_separately_from_iopv(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "nav-test.db"

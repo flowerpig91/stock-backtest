@@ -209,7 +209,7 @@ onMounted(load)
                     title="密钥不在这里配">
             <div class="disclaimer">
               Telegram Bot Token 和 Web 访问令牌只能通过服务器环境变量设置
-              （<code>TELEGRAM_BOT_TOKEN</code> / <code>ETF_ACCESS_TOKEN</code>），
+              （可在 <code>monitor/config.py</code> 配置，环境变量也可覆盖），
               接口会拒绝写入这类键——密钥进数据库就等于进了备份文件和日志。
               Chat ID 不是密钥（只是个收件地址），所以可以在这里改。
             </div>

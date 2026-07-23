@@ -298,11 +298,30 @@ db.set_investment_plan("513100", "weekly", 1000, 1.3)  # 定投计划
 ## 通知（Telegram）
 
 只在**异常**时推送（QDII 溢价、回撤触发、仓位异常、现金不足、纪律信号），
-且仅 `WARNING` 及以上级别，日常不打扰。通过环境变量配置，未配置则降级为终端打印：
+且仅 `WARNING` 及以上级别，日常不打扰。可直接在 `monitor/config.py` 修改：
+
+```python
+WEB_ACCESS_TOKEN = "你的登录密码"
+TELEGRAM_BOT_TOKEN_CONFIG = "123456:ABC..."
+TELEGRAM_CHAT_ID_CONFIG = "123456789"
+```
+
+环境变量 `ETF_ACCESS_TOKEN`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 的
+优先级更高；配置修改后需要重启服务。
+
+Telegram 自动化测试默认不会真的发消息：
 
 ```bash
-export TELEGRAM_BOT_TOKEN="123456:ABC..."
-export TELEGRAM_CHAT_ID="123456789"
+python -m unittest tests.test_telegram_notification -v
+```
+
+需要验证真实 Bot 和 Chat ID 时，显式开启端到端测试。测试直接读取
+`monitor/config.py` 中的 `TELEGRAM_BOT_TOKEN_CONFIG` 和
+`TELEGRAM_CHAT_ID_CONFIG`：
+
+```bash
+RUN_TELEGRAM_INTEGRATION_TEST=1 python -m unittest \
+  tests.test_telegram_notification.TelegramIntegrationTest -v
 ```
 
 > Telegram 在国内需代理；程序沿用系统/环境代理访问 `api.telegram.org`。

@@ -54,11 +54,14 @@ export const MARKET_STATE_TAG: Record<string, string> = {
 
 /** 信号类型/等级：库里存的是英文枚举，界面一律显示中文，不把内部标识透给用户 */
 export const SIGNAL_TYPE_LABEL: Record<string, string> = {
+  asset: '资产综合',
   premium: '溢价', drawdown: '回撤', discipline: '纪律',
   cash: '现金', cash_plan: '现金流', allocation: '仓位',
 }
 
 export const SIGNAL_LEVEL_LABEL: Record<string, string> = {
+  opportunity_0: '保持定投', opportunity_1: '一级机会',
+  opportunity_2: '二级机会', opportunity_3: '三级机会',
   strong: '强提醒', red: '高风险', yellow: '注意', green: '正常',
   opportunity: '机会区', extreme: '极端区', watch: '关注区',
   chase_high: '追高', panic_opportunity: '恐慌机会',

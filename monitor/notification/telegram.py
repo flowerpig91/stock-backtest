@@ -1,8 +1,7 @@
 """
 Telegram 推送
 
-用 Bot API 的 sendMessage 发文本。配置走环境变量（见 config）：
-  TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+用 Bot API 的 sendMessage 发文本。可在 monitor/config.py 配置，环境变量优先。
 
 注意：Telegram 在国内需代理才能连通，这里**沿用系统/环境代理**（不禁用代理），
 与访问东方财富时的直连需求相反，所以不复用 net.proxies_disabled。

@@ -20,9 +20,18 @@ cd frontend && npm install && npm run build && cd ..
 
 `web/main.py` 会自动挂载 `frontend/dist`，构建完访问后端端口即可。
 
-## 二、环境变量
+## 二、密码与通知配置
 
-**密钥只走环境变量，不进数据库、不进代码仓库**（数据库会被备份、日志可能被打印）。
+简单部署可直接修改 `monitor/config.py`：
+
+```python
+WEB_ACCESS_TOKEN = "你的登录密码"
+TELEGRAM_BOT_TOKEN_CONFIG = "123456:ABC..."
+TELEGRAM_CHAT_ID_CONFIG = "123456789"
+```
+
+环境变量仍可使用且优先级更高。若项目会提交到公开仓库，请保持配置文件中的密钥
+为空并使用环境变量，避免泄露。
 
 开发环境的 `monitor/config.py` 默认设置 `SQLITE_WAL_ENABLED = False`，以便用
 Navicat 等工具临时打开 SQLite 数据库。部署生产环境时建议改为 `True`，保持 WAL

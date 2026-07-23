@@ -25,7 +25,7 @@ http.interceptors.response.use(
       promptOpen = true
       try {
         const { value } = await ElMessageBox.prompt(
-          '此服务需要访问令牌（服务器环境变量 ETF_ACCESS_TOKEN）。',
+          '此服务需要访问密码（在 monitor/config.py 中配置，也可由 ETF_ACCESS_TOKEN 环境变量覆盖）。',
           '需要访问令牌',
           { inputType: 'password', confirmButtonText: '保存', cancelButtonText: '取消' },
         )
