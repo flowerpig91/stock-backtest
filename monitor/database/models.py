@@ -34,6 +34,8 @@ class TradeLog:
     fee: float
     net_amount: float     # 实际现金变动绝对值：买=gross+fee，卖=gross-fee
     note: str = ""
+    plan_execution_id: int | None = None
+    execution_type: str = "unclassified"
     id: int | None = None
 
 

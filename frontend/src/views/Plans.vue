@@ -2,14 +2,14 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
-import { money, today } from '@/utils/format'
+import { money, percent, today } from '@/utils/format'
 
 const loading = ref(true)
 const submitting = ref(false)
 const plans = ref<any[]>([])
 const suggested = ref(0)
-const checkins = ref<any[]>([])
 const discipline = ref<any>(null)
+const executions = ref<any[]>([])
 
 const WEEKDAYS = [
   { value: 'mon', label: '周一' }, { value: 'tue', label: '周二' },
@@ -21,18 +21,41 @@ const STATUS_META: Record<string, { label: string; tag: string }> = {
   paused: { label: '暂停', tag: 'warning' },
   disabled: { label: '停用', tag: 'info' },
 }
-const checkablePlans = computed(() => plans.value.filter((p) => p.can_checkin_today))
+const EXECUTION_META: Record<string, { label: string; tag: string }> = {
+  not_started: { label: '尚未开始', tag: 'info' },
+  pending: { label: '待执行', tag: 'warning' },
+  completed: { label: '已完成', tag: 'success' },
+  waited: { label: '规则等待', tag: 'info' },
+  missed: { label: '已错过', tag: 'danger' },
+  skipped: { label: '主动跳过', tag: 'info' },
+}
+
+const habit = computed(() => discipline.value?.total ?? {})
+const executionRate = computed(() => {
+  const count = habit.value.scheduled_count ?? 0
+  return count ? (habit.value.completed_count ?? 0) / count : null
+})
+
+function signedAmount(value: number | null | undefined) {
+  if (value == null) return '—'
+  return `${value >= 0 ? '+' : '-'}${money(Math.abs(value))}`
+}
+const displayedExecutions = computed(() =>
+  executions.value
+    .filter((row) => row.lifecycle_status !== 'not_started')
+    .sort((a, b) => b.scheduled_date.localeCompare(a.scheduled_date)),
+)
 
 async function load() {
   loading.value = true
   try {
-    const [p, c, d] = await Promise.all([
-      api.plans(), api.checkins(), api.discipline('ytd'),
+    const [p, d, e] = await Promise.all([
+      api.plans(), api.discipline('ytd'), api.planExecutions(),
     ])
     plans.value = p.plans
     suggested.value = p.suggested_monthly
-    checkins.value = [...c].reverse()
     discipline.value = d
+    executions.value = e
   } finally {
     loading.value = false
   }
@@ -68,42 +91,6 @@ async function submit() {
   }
 }
 
-/* 打卡：模式B 用户用来弥补纪律统计精度 */
-const ckDlg = ref(false)
-const ckForm = reactive({ code: '', date: today(), status: 'DONE', note: '' })
-
-function openCheckin(code = '') {
-  const plan = plans.value.find((p) => p.code === code)
-  if (code && !plan?.can_checkin_today) {
-    ElMessage.warning('今天不是该标的的定投执行日，不能打卡')
-    return
-  }
-  Object.assign(ckForm, { code, date: today(), status: 'DONE', note: '' })
-  ckDlg.value = true
-}
-
-async function submitCheckin() {
-  if (!ckForm.code) {
-    ElMessage.warning('请选择标的')
-    return
-  }
-  submitting.value = true
-  try {
-    await api.addCheckin({ ...ckForm })
-    ElMessage.success('已打卡')
-    ckDlg.value = false
-    await load()
-  } finally {
-    submitting.value = false
-  }
-}
-
-const CK_META: Record<string, { label: string; tag: string }> = {
-  DONE: { label: '已完成', tag: 'success' },
-  SKIP: { label: '按建议跳过', tag: 'info' },
-  UNKNOWN: { label: '未标记', tag: 'warning' },
-}
-
 onMounted(load)
 </script>
 
@@ -111,123 +98,162 @@ onMounted(load)
   <div class="page" v-loading="loading">
     <div class="mb16" style="display: flex; align-items: center; gap: 12px">
       <h2 style="margin: 0">定投计划</h2>
-      <span class="muted">系统只做展示、记录与建议，不代替券商执行扣款</span>
+      <span class="muted">看计划是否真实执行；拆成多笔买入仍只完成一次计划</span>
       <div style="flex: 1" />
-      <el-button :disabled="checkablePlans.length === 0" @click="openCheckin()">
-        <el-icon><Check /></el-icon>&nbsp;定投打卡
-      </el-button>
       <el-button type="primary" @click="openEdit()">
         <el-icon><Plus /></el-icon>&nbsp;新增计划
       </el-button>
     </div>
 
-    <el-row :gutter="16" class="mb16">
-      <el-col :span="16">
-        <el-card shadow="never">
-          <template #header>
-            <span>计划配置</span>
-            <span class="muted">　按当前计划折算月度投入约 {{ money(suggested) }}</span>
-          </template>
-          <el-table :data="plans" empty-text="暂无定投计划">
-            <el-table-column prop="code" label="代码" width="90" />
-            <el-table-column label="频率" width="90">
-              <template #default="{ row }">{{ row.frequency === 'weekly' ? '每周' : '每月' }}</template>
-            </el-table-column>
-            <el-table-column label="执行日" width="90">
-              <template #default="{ row }">
-                {{ row.frequency === 'weekly'
-                  ? (WEEKDAYS.find(w => w.value === row.weekday)?.label ?? '周一')
-                  : `每月 ${Number(row.start_date?.slice(8, 10) ?? 1)} 日` }}
-              </template>
-            </el-table-column>
-            <el-table-column label="常规金额" width="110" align="right">
-              <template #default="{ row }">{{ money(row.normal_amount) }}</template>
-            </el-table-column>
-            <el-table-column label="加码倍数" width="100" align="right">
-              <template #default="{ row }">×{{ row.boost_ratio }}</template>
-            </el-table-column>
-            <el-table-column label="状态" width="90">
-              <template #default="{ row }">
-                <el-tag size="small" :type="STATUS_META[row.status]?.tag ?? 'info'">
-                  {{ STATUS_META[row.status]?.label ?? row.status }}
-                </el-tag>
-              </template>
-            </el-table-column>
-            <el-table-column label="生效起" width="115">
-              <template #default="{ row }">
-                <span class="muted">{{ row.start_date ?? '—' }}</span>
-              </template>
-            </el-table-column>
-            <el-table-column label="操作" width="140" fixed="right">
-              <template #default="{ row }">
-                <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-                <el-tooltip :disabled="row.can_checkin_today" content="今天不是该标的的定投执行日">
-                  <span>
-                    <el-button link size="small" :disabled="!row.can_checkin_today"
-                               @click="openCheckin(row.code)">打卡</el-button>
-                  </span>
-                </el-tooltip>
-              </template>
-            </el-table-column>
-          </el-table>
-          <div class="disclaimer" style="margin-top: 10px">
-            <b>状态</b>是你自己的长期安排：启用 / 暂停（先停一停，配置保留）/ 停用（不再定投，也不计入纪律统计）。
-            这与仪表盘上"本次建议暂停（溢价过高）"是两回事——后者只是当天的提示，不会改动这里的设置。<br />
-            <b>生效起</b>决定纪律统计的分母从哪天开始算，避免把建立计划之前的周次也算成"漏投"。
-          </div>
-        </el-card>
-      </el-col>
-
-      <el-col :span="8">
-        <el-card shadow="never" style="height: 100%">
-          <template #header>投资纪律（年初至今）</template>
-          <template v-if="discipline?.total?.planned">
-            <el-statistic title="执行率"
-                          :value="(discipline.total.completion_rate ?? 0) * 100"
-                          :precision="0" suffix="%" />
-            <div style="margin: 10px 0">
-              <el-tag :type="discipline.total.rating === '优秀' ? 'success'
-                : discipline.total.rating === '需改进' ? 'danger' : 'warning'">
-                {{ discipline.total.rating }}
-              </el-tag>
-              <span class="muted">
-                　{{ discipline.total.done }} / {{ discipline.total.planned }} 次
-              </span>
-            </div>
-            <el-descriptions :column="1" size="small" border>
-              <el-descriptions-item label="按建议跳过">
-                {{ discipline.total.skipped }} 次（已从分母扣除）
-              </el-descriptions-item>
-              <el-descriptions-item label="未标记">
-                {{ discipline.total.unknown }} 次（待确认，不算失败）
-              </el-descriptions-item>
-            </el-descriptions>
-            <div class="disclaimer" style="margin-top: 10px">
-              长期投资失败大多不是策略问题，而是跌了不敢买、涨了追高、中途放弃。
-              执行率比收益数字更值得盯。
-            </div>
-          </template>
-          <el-empty v-else description="暂无有效计划" :image-size="70" />
-        </el-card>
-      </el-col>
-    </el-row>
-
-    <el-card shadow="never">
+    <el-card shadow="never" class="mb16">
       <template #header>
-        <span>打卡记录</span>
-        <span class="muted">　没有逐笔流水时，用打卡保证纪律统计仍然可信</span>
+        <b>投资习惯 · 年初至今</b>
       </template>
-      <el-table :data="checkins" size="small" max-height="360" empty-text="暂无打卡记录">
-        <el-table-column prop="date" label="日期" width="120" />
-        <el-table-column prop="code" label="代码" width="100" />
-        <el-table-column label="状态" width="140">
+      <el-row :gutter="16">
+        <el-col :span="6">
+          <el-statistic title="定投执行" :value="habit.completed_count ?? 0"
+                        :suffix="` / ${habit.scheduled_count ?? 0}`" />
+          <div class="muted">
+            {{ executionRate == null ? '待形成记录' : percent(executionRate) }} · 统计从首次执行开始
+          </div>
+        </el-col>
+        <el-col :span="6">
+          <el-statistic title="实际投入" :value="habit.actual_amount ?? 0" :precision="0" />
+          <div class="muted">计划 {{ money(habit.planned_amount ?? 0) }}</div>
+        </el-col>
+        <el-col :span="6">
+          <el-statistic title="待执行" :value="habit.pending ?? 0" suffix=" 次" />
+          <div class="muted">仍在执行窗口内</div>
+        </el-col>
+        <el-col :span="6">
+          <el-statistic title="已错过" :value="habit.missed ?? 0" suffix=" 次" />
+          <div class="muted">只按计划实例统计</div>
+        </el-col>
+      </el-row>
+    </el-card>
+
+    <el-card shadow="never" class="mb16">
+      <template #header>
+        <span>本期执行</span>
+        <span class="muted">　每一行是一次计划，不是一笔交易</span>
+      </template>
+      <el-table :data="displayedExecutions" empty-text="暂无计划执行实例">
+        <el-table-column type="expand">
           <template #default="{ row }">
-            <el-tag size="small" :type="CK_META[row.status]?.tag ?? 'info'">
-              {{ CK_META[row.status]?.label ?? row.status }}
+            <div class="execution-detail">
+              <div class="execution-summary">
+                <span>基础计划 <b>{{ money(row.planned_amount) }}</b></span>
+                <span>市场/仓位调整 <b>{{ signedAmount(row.rule_adjustment_amount) }}</b></span>
+                <span>规则建议 <b>{{ money(row.rule_suggested_amount ?? row.suggested_amount) }}</b></span>
+                <span>资金预算 <b>{{ money(row.funding_budget_amount ?? row.suggested_amount) }}</b></span>
+                <span>资金限制 <b>{{ signedAmount(row.funding_limit_amount) }}</b></span>
+                <span>最终建议 <b>{{ money(row.suggested_amount) }}</b></span>
+                <span>实际执行 <b>{{ money(row.actual_amount) }}</b></span>
+                <span>额外投入 <b>{{ money(row.total_extra_amount) }}</b></span>
+                <span>执行窗口 {{ row.scheduled_date }} ～ {{ row.window_end }}</span>
+              </div>
+              <el-alert v-if="row.advice_generated_at" type="info" :closable="false"
+                        class="execution-advice">
+                <div>
+                  <b>本次建议金额来源</b>　{{ row.advice_reason || '按当前规则生成' }}<br />
+                  当时可投资现金 {{ money(row.available_cash_snapshot) }}，
+                  安全垫 {{ money(row.min_cash_snapshot) }}，
+                  未来计划覆盖
+                  {{ row.coverage_month_snapshot != null
+                    ? `${row.coverage_month_snapshot}个月` : '—' }}。
+                </div>
+              </el-alert>
+              <div v-else class="muted execution-advice">历史建议快照不可用</div>
+              <el-table :data="row.trades" size="small" empty-text="尚未关联交易">
+                <el-table-column prop="date" label="交易日期" width="120" />
+                <el-table-column label="买入金额" width="140" align="right">
+                  <template #default="{ row: trade }">{{ money(trade.net_amount, 2) }}</template>
+                </el-table-column>
+                <el-table-column label="交易类型" width="130">
+                  <template #default="{ row: trade }">
+                    {{ trade.execution_type === 'scheduled_dca' ? '基础定投'
+                      : trade.execution_type === 'enhanced_dca' ? '规则增强'
+                      : trade.execution_type === 'manual_buy' ? '自主买入'
+                      : trade.execution_type }}
+                  </template>
+                </el-table-column>
+                <el-table-column prop="note" label="备注" />
+              </el-table>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="scheduled_date" label="计划日期" width="120" />
+        <el-table-column label="标的" min-width="180">
+          <template #default="{ row }">
+            <b>{{ row.name }}</b><span class="muted">　{{ row.code }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="计划金额" width="120" align="right">
+          <template #default="{ row }">{{ money(row.planned_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="最终建议" width="120" align="right">
+          <template #default="{ row }">{{ money(row.suggested_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="实际执行" width="120" align="right">
+          <template #default="{ row }">{{ money(row.actual_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="额外投入" width="110" align="right">
+          <template #default="{ row }">{{ money(row.total_extra_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="110">
+          <template #default="{ row }">
+            <el-tag :type="EXECUTION_META[row.status]?.tag ?? 'info'" size="small">
+              {{ EXECUTION_META[row.status]?.label ?? row.status }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column prop="note" label="备注" min-width="220" />
+        <el-table-column label="完成度" width="100" align="right">
+          <template #default="{ row }">{{ percent(row.completion_ratio) }}</template>
+        </el-table-column>
+      </el-table>
+    </el-card>
+
+    <el-card shadow="never">
+      <template #header>
+        <span>计划配置</span>
+        <span class="muted">　按当前计划折算月度投入约 {{ money(suggested) }}</span>
+      </template>
+      <el-table :data="plans" empty-text="暂无定投计划">
+        <el-table-column prop="code" label="代码" width="100" />
+        <el-table-column label="频率" width="90">
+          <template #default="{ row }">{{ row.frequency === 'weekly' ? '每周' : '每月' }}</template>
+        </el-table-column>
+        <el-table-column label="执行日" width="100">
+          <template #default="{ row }">
+            {{ row.frequency === 'weekly'
+              ? (WEEKDAYS.find(w => w.value === row.weekday)?.label ?? '周一')
+              : `每月 ${Number(row.start_date?.slice(8, 10) ?? 1)} 日` }}
+          </template>
+        </el-table-column>
+        <el-table-column label="基础金额" width="120" align="right">
+          <template #default="{ row }">{{ money(row.normal_amount) }}</template>
+        </el-table-column>
+        <el-table-column label="状态" width="90">
+          <template #default="{ row }">
+            <el-tag size="small" :type="STATUS_META[row.status]?.tag ?? 'info'">
+              {{ STATUS_META[row.status]?.label ?? row.status }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="start_date" label="生效日期" width="120" />
+        <el-table-column label="正式开始" min-width="170">
+          <template #default="{ row }">
+            <template v-if="row.first_execution_date">
+              正式投资开始：{{ row.first_execution_date }}
+            </template>
+            <span v-else class="muted">计划已创建，尚未开始执行</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="90">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          </template>
+        </el-table-column>
       </el-table>
     </el-card>
 
@@ -247,13 +273,8 @@ onMounted(load)
             <el-option v-for="w in WEEKDAYS" :key="w.value" :value="w.value" :label="w.label" />
           </el-select>
         </el-form-item>
-        <el-form-item label="常规金额">
+        <el-form-item label="基础金额">
           <el-input-number v-model="form.normal_amount" :min="0" :step="500" style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="加码倍数">
-          <el-input-number v-model="form.boost_ratio" :min="1" :max="3" :step="0.1" :precision="1"
-                           style="width: 100%" />
-          <span class="muted">回撤进入机会区/极端区时按此倍数加码</span>
         </el-form-item>
         <el-form-item label="状态">
           <el-radio-group v-model="form.status">
@@ -262,45 +283,37 @@ onMounted(load)
             <el-radio-button value="disabled">停用</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="生效起始日">
+        <el-form-item label="生效日期">
           <el-date-picker v-model="form.start_date" type="date" value-format="YYYY-MM-DD"
-                          style="width: 100%" placeholder="留空则保留原值" />
+                          style="width: 100%" />
         </el-form-item>
       </el-form>
+      <div class="disclaimer">
+        修改当前配置不会改写已经生成的历史执行实例。
+      </div>
       <template #footer>
         <el-button @click="dlg = false">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
       </template>
     </el-dialog>
-
-    <el-dialog v-model="ckDlg" title="定投打卡" width="420px">
-      <el-form :model="ckForm" label-width="72px">
-        <el-form-item label="标的">
-          <el-select v-model="ckForm.code" filterable style="width: 100%" placeholder="选择标的">
-            <el-option v-for="p in checkablePlans" :key="p.code" :value="p.code" :label="p.code" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="日期">
-          <el-date-picker v-model="ckForm.date" type="date" value-format="YYYY-MM-DD"
-                          disabled style="width: 100%" />
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-radio-group v-model="ckForm.status">
-            <el-radio-button value="DONE">已完成</el-radio-button>
-            <el-radio-button value="SKIP">按建议跳过</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="ckForm.note" placeholder="如：溢价过高，改场外申购" />
-        </el-form-item>
-      </el-form>
-      <div class="disclaimer">
-        「按建议跳过」会从纪律统计的分母里扣除——那是主动决策，不是纪律问题。
-      </div>
-      <template #footer>
-        <el-button @click="ckDlg = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitCheckin">提交</el-button>
-      </template>
-    </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.execution-advice {
+  margin: 12px 0;
+}
+</style>
+
+<style scoped>
+.execution-detail {
+  padding: 8px 28px 18px;
+}
+
+.execution-summary {
+  display: flex;
+  gap: 28px;
+  margin-bottom: 12px;
+  color: #606266;
+}
+</style>

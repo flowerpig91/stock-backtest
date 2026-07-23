@@ -30,11 +30,15 @@ from monitor import database as db
 from monitor.database.models import TradeLog, PositionSyncLog, Position
 
 
-def deposit(amount: float, date: str | None = None, note: str = "入金") -> float:
+def deposit(amount: float, date: str | None = None, note: str = "入金",
+            change_type: str = "deposit") -> float:
     """入金，返回现金余额。"""
     if amount <= 0:
         raise ValueError("入金金额必须为正")
-    return db.insert_cash("deposit", amount, "deposit", date or _today(), note)
+    if change_type not in {"deposit", "income", "transfer_in"}:
+        raise ValueError("无效的现金流入类型")
+    return db.insert_cash(
+        change_type, amount, change_type, date or _today(), note)
 
 
 def withdraw(amount: float, date: str | None = None, note: str = "出金") -> float:
@@ -45,7 +49,9 @@ def withdraw(amount: float, date: str | None = None, note: str = "出金") -> fl
 
 
 def record_trade(code: str, action: str, shares: float, price: float,
-                 fee: float = 0.0, date: str | None = None, note: str = "") -> dict:
+                 fee: float = 0.0, date: str | None = None, note: str = "",
+                 plan_execution_id: int | None = None,
+                 execution_type: str = "unclassified") -> dict:
     """
     记录一笔买/卖（模式A）。自动写 trade_logs + 对应的 account_funds，
     并重算该标的的当前持仓（recalculate_position）。
@@ -76,7 +82,9 @@ def record_trade(code: str, action: str, shares: float, price: float,
     # 1) 交易事实（唯一真相源之一，只增不改）
     db.insert_trade(TradeLog(date=date, code=code, action=action, shares=shares,
                              price=price, gross_amount=gross, fee=fee,
-                             net_amount=net_amount, note=note))
+                             net_amount=net_amount, note=note,
+                             plan_execution_id=plan_execution_id,
+                             execution_type=execution_type))
     # 2) 现金：record_trade 是唯一自动写入口，调用方不用也不该再手工记一笔
     cash_balance = db.insert_cash(action, cash_change, "trade", date,
                                   note=f"{action} {code} {shares}@{price}")

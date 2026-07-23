@@ -4,22 +4,13 @@
 长期投资失败大多不是策略问题，而是"跌了不敢买 / 涨了追高 / 中途放弃"——这是行为
 风险，比收益数字更值得追踪，也是券商完全不提供的东西。
 
-计算口径：
-  计划次数 = investment_plan 的 frequency 在统计区间内应发生的次数
-             （weekly → 区间内周数，monthly → 区间内月数）。
-             status='disabled' 的标的不计入分母（用户已经明确停掉这只，不是纪律问题）。
-  实际次数 = 优先数 trade_logs 里 action='buy' 的次数（模式A 用户可精确计数）；
-             该区间内该标的没有任何 trade_logs 时，退回数 dca_checkin 的打卡记录
-             （模式B 用户）。这是已知取舍：模式B 的低录入成本换来纪律统计精度下降，
-             靠打卡弥补，而不是让统计结果失真或直接报错。
+Phase 1 计算口径：
+  计划事实 = plan_execution（一行代表一个计划周期，不是一笔交易）
+  完成次数 = status='completed' 的实例数
+  实际金额 = 实例 actual_amount 之和
 
-打卡三态的处理（dca_checkin.status）：
-  DONE    → 计入完成
-  SKIP    → 按建议主动跳过（如溢价过高），**从分母里扣掉**，不算纪律失败
-  UNKNOWN → 忘了打卡，既不算完成也不算失败，单独统计成 unknown 计数展示，
-             避免把"没记录"直接判成"没执行"。
-
-不建表：单人几年的数据量，全表扫描是毫秒级，预聚合表反而有"和明细对不上账"的风险。
+trade_logs 只通过 plan_execution_id 汇总进实例，不再直接按 buy 行数计算纪律。
+旧 API 字段继续保留，供现有前端兼容；新增字段表达真实实例数和金额。
 """
 from __future__ import annotations
 
@@ -65,66 +56,129 @@ def compute_discipline(code: str | None = None, period: str = "ytd",
 
     Returns:
         {period, start, end, items: [...], total: {...}}
-        item = {code, frequency, planned, done, skipped, unknown,
-                completion_rate, source, rating}
+        item 保留旧字段 planned / done / skipped / unknown / completion_rate /
+        rating，同时增加实例数、金额和状态计数。
     """
-    from monitor import database as db
+    from monitor import plan_execution_service as execution_service
 
     start, end = _resolve_period(period, start, end)
-    plans = [p for p in db.get_investment_plans() if p.get("status") != "disabled"]
-    if code:
-        plans = [p for p in plans if p["code"] == code]
+    # 幂等补齐区间实例，再按当前日期结算已经超过执行窗口的 pending。
+    # 这里不会读取 trade_logs 行数；交易金额只由 execution_service 按关联 ID 汇总。
+    execution_service.generate_execution_instances(start, end)
+    execution_service.refresh_execution_statuses(start=start, end=end)
+    executions = execution_service.list_execution_instances(
+        start=start, end=end, code=code)
+    # 计划创建不等于正式开始投资。首次有效计划投入之前的实例只用于保留日历，
+    # 不进入执行率、错过次数、金额完成率或连续周期。
+    executions = [
+        row for row in executions
+        if row.get("lifecycle_status") != "not_started"
+    ]
 
-    items = []
-    for plan in plans:
-        items.append(_compute_one(db, plan, start, end))
+    grouped: dict[str, list[dict]] = {}
+    for execution in executions:
+        grouped.setdefault(execution["code"], []).append(execution)
+    items = [_compute_one(code_key, rows) for code_key, rows in sorted(grouped.items())]
 
-    planned = sum(i["planned"] for i in items)
-    done = sum(i["done"] for i in items)
-    skipped = sum(i["skipped"] for i in items)
-    unknown = sum(i["unknown"] for i in items)
-    rate = round(done / planned, 4) if planned > 0 else None
+    total = _summarize(items)
 
     return {
         "period": period, "start": start, "end": end,
         "items": items,
-        "total": {"planned": planned, "done": done, "skipped": skipped,
-                  "unknown": unknown, "completion_rate": rate,
-                  "rating": _rate(rate)},
+        "total": total,
     }
 
 
-def _compute_one(db, plan: dict, start: str, end: str) -> dict:
-    code = plan["code"]
-    frequency = plan.get("frequency") or "weekly"
+def _compute_one(code: str, executions: list[dict]) -> dict:
+    from monitor import plan_execution_service as execution_service
 
-    # 计划生效之前的周次不算进分母：6月才建的计划，不该被"1月以来漏投了20周"倒扣。
-    plan_start = plan.get("start_date")
-    if plan_start and plan_start > start:
-        start = plan_start
+    first_execution = execution_service.first_execution_dates(code).get(code)
+    scheduled_count = len(executions)
+    completed_count = _count_status(executions, "completed")
+    pending = _count_status(executions, "pending")
+    waited = _count_status(executions, "waited")
+    missed = _count_status(executions, "missed")
+    skipped = _count_status(executions, "skipped")
 
-    checkins = db.get_checkins(code=code, since=start)
-    checkins = [c for c in checkins if c["date"] <= end]
-    skipped = sum(1 for c in checkins if c["status"] == "SKIP")
-    unknown = sum(1 for c in checkins if c["status"] == "UNKNOWN")
+    # pending 尚未到结算时点，waited 是正确等待；二者均不进入执行率分母。
+    # skipped 是用户明确跳过的计划事实，进入分母但不算完成。
+    planned = completed_count + missed + skipped
+    rate = round(completed_count / planned, 4) if planned > 0 else None
+    accountable = [
+        row for row in executions
+        if row["status"] in {"completed", "missed", "skipped"}
+    ]
+    planned_amount = round(
+        sum(float(row["suggested_amount"] or 0.0) for row in accountable), 2)
+    actual_amount = round(
+        sum(float(row["actual_amount"] or 0.0) for row in accountable), 2)
+    amount_rate = (
+        round(actual_amount / planned_amount, 4) if planned_amount > 0 else None
+    )
 
-    # 计划次数：区间内应发生的次数，减去主动跳过的（那不是纪律问题）
-    expected = _expected_occurrences(frequency, start, end)
-    planned = max(expected - skipped, 0)
+    return {
+        "code": code,
+        "frequency": None,
+        "effective_start": first_execution.isoformat() if first_execution else None,
+        "first_execution_date": first_execution.isoformat() if first_execution else None,
+        # 旧字段兼容
+        "planned": planned,
+        "done": completed_count,
+        "skipped": skipped,
+        "unknown": pending,
+        "completion_rate": rate,
+        "source": "plan_execution",
+        "rating": _rate(rate),
+        # V2 Phase 1 字段
+        "scheduled_count": scheduled_count,
+        "completed_count": completed_count,
+        "planned_amount": planned_amount,
+        "actual_amount": actual_amount,
+        "amount_completion_rate": amount_rate,
+        "pending": pending,
+        "waited": waited,
+        "missed": missed,
+    }
 
-    # 实际次数：模式A（trade_logs 买入笔数）优先，为空则退回模式B（DONE 打卡数）
-    buys = [t for t in db.get_trades(code=code, since=_day_before(start))
-            if t.action == "buy" and start <= t.date <= end]
-    if buys:
-        done, source = len(buys), "trade_logs"
-    else:
-        done = sum(1 for c in checkins if c["status"] == "DONE")
-        source = "dca_checkin" if checkins else "无记录"
 
-    rate = round(done / planned, 4) if planned > 0 else None
-    return {"code": code, "frequency": frequency, "effective_start": start,
-            "planned": planned, "done": done, "skipped": skipped, "unknown": unknown,
-            "completion_rate": rate, "source": source, "rating": _rate(rate)}
+def _summarize(items: list[dict]) -> dict:
+    scheduled_count = sum(item["scheduled_count"] for item in items)
+    completed_count = sum(item["completed_count"] for item in items)
+    skipped = sum(item["skipped"] for item in items)
+    pending = sum(item["pending"] for item in items)
+    waited = sum(item["waited"] for item in items)
+    missed = sum(item["missed"] for item in items)
+    planned = sum(item["planned"] for item in items)
+    planned_amount = round(sum(item["planned_amount"] for item in items), 2)
+    actual_amount = round(sum(item["actual_amount"] for item in items), 2)
+    completion_rate = (
+        round(completed_count / planned, 4) if planned > 0 else None
+    )
+    amount_completion_rate = (
+        round(actual_amount / planned_amount, 4) if planned_amount > 0 else None
+    )
+    return {
+        # 旧字段兼容
+        "planned": planned,
+        "done": completed_count,
+        "skipped": skipped,
+        "unknown": pending,
+        "completion_rate": completion_rate,
+        "rating": _rate(completion_rate),
+        # V2 Phase 1 字段
+        "scheduled_count": scheduled_count,
+        "completed_count": completed_count,
+        "planned_amount": planned_amount,
+        "actual_amount": actual_amount,
+        "amount_completion_rate": amount_completion_rate,
+        "pending": pending,
+        "waited": waited,
+        "missed": missed,
+    }
+
+
+def _count_status(executions: list[dict], status: str) -> int:
+    return sum(1 for execution in executions if execution["status"] == status)
 
 
 # ─────────────────────────── 区间与次数 ────────────────────────────
@@ -137,22 +191,6 @@ def _resolve_period(period: str, start: str | None, end: str | None) -> tuple[st
         return (today - timedelta(days=90)).strftime("%Y-%m-%d"), today.strftime("%Y-%m-%d")
     # 默认 ytd
     return f"{today.year}-01-01", today.strftime("%Y-%m-%d")
-
-
-def _expected_occurrences(frequency: str, start: str, end: str) -> int:
-    s = datetime.strptime(start, "%Y-%m-%d").date()
-    e = datetime.strptime(end, "%Y-%m-%d").date()
-    if e < s:
-        return 0
-    days = (e - s).days + 1
-    if frequency == "monthly":
-        return max(round(days / 30.44), 0)
-    return max(days // 7, 0)   # weekly
-
-
-def _day_before(date: str) -> str:
-    d = datetime.strptime(date, "%Y-%m-%d").date() - timedelta(days=1)
-    return d.strftime("%Y-%m-%d")
 
 
 def _rate(rate: float | None) -> str:
@@ -169,19 +207,28 @@ def _rate(rate: float | None) -> str:
 def format_discipline(d: dict) -> str:
     """把纪律统计渲染成摘要文本块。"""
     t = d["total"]
-    if t["planned"] == 0:
+    if t.get("scheduled_count", 0) == 0:
         return "• 暂无有效定投计划，纪律统计跳过。"
 
-    rate_txt = f"{t['completion_rate']*100:.0f}%" if t["completion_rate"] is not None else "—"
+    rate_txt = f"{t['completion_rate']*100:.0f}%" if t["completion_rate"] is not None else "待结算"
     # 各计划生效日可能晚于统计区间起点，展示实际起算日，避免"分母怎么算出来的"看不懂
-    starts = {i["effective_start"] for i in d["items"] if i["planned"] > 0}
+    starts = {i["effective_start"] for i in d["items"] if i["effective_start"]}
     shown_start = min(starts) if starts else d["start"]
     lines = [f"• 定投执行率（{shown_start} ~ {d['end']}）："
              f"{t['done']}/{t['planned']} = {rate_txt}（{t['rating']}）"]
     if shown_start > d["start"]:
         lines.append(f"  （统计区间自 {d['start']} 起，但计划生效日更晚，分母只算生效后的周次）")
     if t["skipped"]:
-        lines.append(f"  其中 {t['skipped']} 次按建议主动跳过，已从计划次数中扣除")
+        lines.append(f"  其中 {t['skipped']} 次主动跳过，已作为计划事实记录")
+    if t.get("waited"):
+        lines.append(f"  另有 {t['waited']} 次规则等待，不进入执行率分母")
     if t["unknown"]:
-        lines.append(f"  另有 {t['unknown']} 次未标记状态（待确认，不计入失败）")
+        lines.append(f"  另有 {t['unknown']} 次仍在执行窗口内，尚未结算")
+    if t.get("planned_amount", 0) > 0:
+        amount_rate = t.get("amount_completion_rate")
+        amount_text = f"{amount_rate * 100:.0f}%" if amount_rate is not None else "—"
+        lines.append(
+            f"  资金投入：{t['actual_amount']:,.0f}/{t['planned_amount']:,.0f}"
+            f" = {amount_text}"
+        )
     return "\n".join(lines)

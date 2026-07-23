@@ -53,7 +53,9 @@ CREATE TABLE IF NOT EXISTS trade_logs (
     gross_amount REAL NOT NULL,      -- 成交金额 = shares×price，不含手续费
     fee          REAL DEFAULT 0,
     net_amount   REAL NOT NULL,      -- 实际现金变动绝对值：买=gross+fee，卖=gross-fee
-    note         TEXT DEFAULT ''
+    note         TEXT DEFAULT '',
+    plan_execution_id INTEGER,
+    execution_type TEXT DEFAULT 'unclassified'
 );
 CREATE INDEX IF NOT EXISTS idx_trade_code_date ON trade_logs(code, date);
 
@@ -139,6 +141,32 @@ CREATE TABLE IF NOT EXISTS investment_plan (
     weekday       TEXT,                     -- 'mon'~'fri'，仅 weekly 时使用
     status        TEXT DEFAULT 'active',    -- active / paused / disabled（用户手动开关）
     start_date    TEXT                      -- 计划生效起始日，纪律统计分母从这天起算
+);
+
+-- 计划执行实例：一次计划周期对应一行，多笔交易可关联到同一个实例
+CREATE TABLE IF NOT EXISTS plan_execution (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    code             TEXT NOT NULL,
+    scheduled_date   TEXT NOT NULL,
+    window_end       TEXT NOT NULL,
+    planned_amount   REAL NOT NULL DEFAULT 0,
+    suggested_amount REAL NOT NULL DEFAULT 0,
+    action           TEXT NOT NULL DEFAULT 'base',
+    status           TEXT NOT NULL DEFAULT 'pending',
+    lifecycle_status TEXT NOT NULL DEFAULT 'active',
+    actual_amount    REAL NOT NULL DEFAULT 0,
+    available_cash_snapshot REAL,
+    min_cash_snapshot       REAL,
+    coverage_month_snapshot REAL,
+    capacity_status         TEXT,
+    funding_budget_amount   REAL,
+    rule_suggested_amount   REAL,
+    advice_reason           TEXT,
+    advice_generated_at     TEXT,
+    execution_note   TEXT DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT,
+    UNIQUE(code, scheduled_date)
 );
 
 -- 定投打卡：模式B 用户弥补纪律统计精度
@@ -314,6 +342,17 @@ def _today() -> str:
 # (表名, 列名, 列定义)。加新列时往这里追加一行即可，migrate() 幂等且不动数据。
 _ADDED_COLUMNS = [
     ("investment_plan", "start_date", "TEXT"),
+    ("trade_logs", "plan_execution_id", "INTEGER"),
+    ("trade_logs", "execution_type", "TEXT DEFAULT 'unclassified'"),
+    ("plan_execution", "lifecycle_status", "TEXT NOT NULL DEFAULT 'active'"),
+    ("plan_execution", "available_cash_snapshot", "REAL"),
+    ("plan_execution", "min_cash_snapshot", "REAL"),
+    ("plan_execution", "coverage_month_snapshot", "REAL"),
+    ("plan_execution", "capacity_status", "TEXT"),
+    ("plan_execution", "funding_budget_amount", "REAL"),
+    ("plan_execution", "rule_suggested_amount", "REAL"),
+    ("plan_execution", "advice_reason", "TEXT"),
+    ("plan_execution", "advice_generated_at", "TEXT"),
     ("premium_history", "data_status", "TEXT DEFAULT 'ok'"),
     ("premium_history", "created_at", "TEXT"),
     ("premium_history", "updated_at", "TEXT"),
@@ -546,10 +585,12 @@ def remove_watchlist_item(code: str) -> None:
 def insert_trade(t: TradeLog) -> int:
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO trade_logs(date,code,action,shares,price,gross_amount,fee,net_amount,note)"
-            " VALUES(?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO trade_logs("
+            "date,code,action,shares,price,gross_amount,fee,net_amount,note,"
+            "plan_execution_id,execution_type"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (t.date, t.code, t.action, t.shares, t.price, t.gross_amount,
-             t.fee, t.net_amount, t.note))
+             t.fee, t.net_amount, t.note, t.plan_execution_id, t.execution_type))
         return cur.lastrowid
 
 

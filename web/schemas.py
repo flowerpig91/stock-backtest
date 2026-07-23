@@ -21,6 +21,20 @@ class TradeIn(BaseModel):
     fee: float = Field(default=0.0, ge=0)
     date: str | None = None
     note: str = ""
+    plan_execution_id: int | None = Field(default=None, gt=0)
+    execution_type: Literal[
+        "scheduled_dca", "enhanced_dca", "manual_buy",
+        "rebalance", "sell", "unclassified",
+    ] = "unclassified"
+
+
+class TradePlanLinkIn(BaseModel):
+    """只修改交易的计划归属和行为分类，不修改交易事实。"""
+    plan_execution_id: int | None = Field(default=None, gt=0)
+    execution_type: Literal[
+        "scheduled_dca", "enhanced_dca", "manual_buy",
+        "rebalance", "sell", "unclassified",
+    ] = "unclassified"
 
 
 class PositionSyncIn(BaseModel):
@@ -33,7 +47,7 @@ class PositionSyncIn(BaseModel):
 
 class CashIn(BaseModel):
     """入金/出金。amount 一律传正数，方向由 action 决定。"""
-    action: Literal["deposit", "withdraw"]
+    action: Literal["deposit", "income", "transfer_in", "withdraw"]
     amount: float = Field(gt=0)
     date: str | None = None
     note: str = ""

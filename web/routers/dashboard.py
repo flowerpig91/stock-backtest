@@ -43,6 +43,7 @@ def get_dashboard() -> dict:
     # 定时扫描通常在交易时段执行。扫描前也应能展示今日计划与规则，因此规则指南
     # 回退到每只标的最近一次落库报告；状态卡仍只展示当天扫描结果。
     guide = _investment_guide(guide_reports, asset, cash, cash_plan, name_by_code)
+    _freeze_today_advice(guide, cash_plan)
 
     return {
         "as_of": today,
@@ -57,7 +58,8 @@ def get_dashboard() -> dict:
         "status_cards": _status_cards(reports),
         "signals": db.recent_signals(10),
         "investment_status": _investment_status(
-            cash, cash_plan, discipline_stats, allocation),
+            asset, cash, cash_plan, discipline_stats, allocation, guide),
+        "funding_status": _funding_status(cash_plan),
         "wealth_glance": _wealth_glance(),
     }
 
@@ -102,14 +104,13 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
     }
     mv_by_code = {p["code"]: p["market_value"] for p in asset.get("positions", [])}
     band = db.get_strategy_params("allocation").get("over_band", 5.0) / 100.0
-    cash_status = {"red": "insufficient", "yellow": "tight", "normal": "sufficient",
-                   "green": "abundant"}.get(cash.get("level"), "unknown")
-    if cash_plan.get("status") == "insufficient":
-        cash_status = "insufficient"
-    elif cash_plan.get("status") == "tight" and cash_status not in ("insufficient",):
-        cash_status = "tight"
     min_cash = cash_plan.get("min_cash") or 0.0
-    available_cash = max(0.0, (asset.get("cash") or 0.0) - min_cash)
+    available_cash = cash_plan.get("available_cash")
+    if available_cash is None:
+        available_cash = max(0.0, (asset.get("cash") or 0.0) - min_cash)
+    # 是否还能投入只采用统一资金口径：当前现金减安全垫。现金占总资产比例仍用于
+    # 风险状态展示，但不能成为另一套隐含的建议金额限制。
+    cash_status = "insufficient" if available_cash <= 0 else "sufficient"
     items = []
     premium_risks = []
     boosted_count = 0
@@ -161,6 +162,8 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
             "premium_rate": prem.get("premium_pct") if prem else None,
             "premium_analysis": premium_analysis,
             "is_execution_day": code in due_codes,
+            # 这里只计算规则需求；账户级现金池在全部标的算完后统一分配。
+            "defer_cash_allocation": True,
         }, advice_config)
         advice.update({"zone": decision["zone"], "zone_label": decision["label"],
                        "pct_from_high": pct, "execution": advice["explanation"],
@@ -210,6 +213,62 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
     }
 
 
+def _freeze_today_advice(guide: dict, capacity: dict) -> None:
+    """把今日全部计划作为一个批次分配现金，并首次固化到执行实例。"""
+    from monitor import plan_execution_service as execution_service
+
+    today = _date.today().isoformat()
+    executions = execution_service.generate_execution_instances(today, today)
+    execution_by_code = {
+        row["code"]: row for row in executions
+        if row["scheduled_date"] == today
+    }
+    item_by_code = {
+        item["code"]: item for item in guide.get("items", [])
+        if item.get("is_execution_day")
+    }
+    decisions = []
+    for code, execution in execution_by_code.items():
+        item = item_by_code.get(code)
+        if item is None:
+            continue
+        decisions.append({
+            "execution_id": execution["id"],
+            "rule_suggested_amount": item.get("rule_suggested_amount")
+            if item.get("rule_suggested_amount") is not None
+            else item.get("suggested_amount", 0.0),
+            "action": item.get("action") or "base",
+            "advice_reason": item.get("explanation") or "",
+        })
+    frozen = execution_service.freeze_advice_batch(decisions, {
+        "available_cash": capacity.get("available_cash") or 0.0,
+        "min_cash": capacity.get("min_cash") or 0.0,
+        "coverage_month": capacity.get("coverage_month"),
+        "capacity_status": capacity.get("capacity_status") or "unconfigured",
+    })
+    frozen_by_code = {row["code"]: row for row in frozen}
+    boosted_count = 0
+    for item in guide.get("items", []):
+        row = frozen_by_code.get(item["code"])
+        if row is None or not row.get("advice_generated_at"):
+            continue
+        base = float(row.get("planned_amount") or 0.0)
+        item["rule_suggested_amount"] = row.get("rule_suggested_amount") or 0.0
+        item["funding_budget_amount"] = row.get("funding_budget_amount") or 0.0
+        item["suggested_amount"] = row.get("suggested_amount") or 0.0
+        item["final_amount"] = item["suggested_amount"]
+        item["action"] = row.get("action") or item["action"]
+        item["explanation"] = row.get("advice_reason") or item["explanation"]
+        item["execution"] = item["explanation"]
+        item["final_multiplier"] = round(
+            item["suggested_amount"] / base, 2) if base > 0 else 0.0
+        if item["final_multiplier"] > 1:
+            boosted_count += 1
+    guide["extra_action"] = (
+        f"{boosted_count}只标的触发增强" if boosted_count else "不触发"
+    )
+
+
 @router.post("/scan")
 def trigger_scan(codes: list[str] | None = None,
                  notify: bool = Query(default=False)) -> dict:
@@ -236,7 +295,16 @@ def _today_plan(reports: list[dict], name_by_code: dict,
     看串。加码依据只有回撤这一个口径，别的地方不要另算。）
     """
     from monitor.discipline import is_plan_due_on
+    from monitor import plan_execution_service as execution_service
     advice_by_code = {a["code"]: a for a in (guide or {}).get("items", [])}
+    today = _date.today().isoformat()
+    execution_service.generate_execution_instances(today, today)
+    executions = execution_service.refresh_execution_statuses(
+        start=today, end=today, as_of=today)
+    execution_by_code = {
+        row["code"]: row for row in executions
+        if row.get("scheduled_date") == today
+    }
 
     out = []
     for plan in db.get_investment_plans():
@@ -245,6 +313,7 @@ def _today_plan(reports: list[dict], name_by_code: dict,
 
         code = plan["code"]
         advice = advice_by_code.get(code)
+        execution = execution_by_code.get(code)
         normal_amount = plan.get("normal_amount") or 0
         if normal_amount <= 0:
             continue
@@ -264,11 +333,19 @@ def _today_plan(reports: list[dict], name_by_code: dict,
         blocked = advice["action"] in {
             "no_action", "pause_purchase", "wait_for_premium", "rebalance_needed",
             "target_reached"}
-        status = "建议暂停" if blocked else "待执行"
+        if execution and execution.get("status") == "completed":
+            status = "已执行"
+        elif execution and execution.get("status") == "waited":
+            status = "按规则等待"
+        else:
+            status = "建议暂停" if blocked else "待执行"
 
         out.append({"code": code, "name": name_by_code.get(code, code),
                     "normal_amount": normal_amount,
                     "amount": advice["suggested_amount"],
+                    "actual_amount": (
+                        execution.get("actual_amount", 0.0) if execution else 0.0
+                    ),
                     "boosted": advice["final_multiplier"] > 1.0,
                     "status": status, "reason": advice["explanation"],
                     "action": advice["action"], "reason_codes": advice["reason_codes"]})
@@ -301,38 +378,155 @@ def _status_cards(reports: list[dict]) -> list[dict]:
     return out
 
 
-def _investment_status(cash: dict, cash_plan: dict, discipline_stats: dict,
-                       allocation: list[dict]) -> dict:
-    """四个独立维度的星级，**刻意不返回加权总分**——投资不是考试，
-    一个笼统的高分容易掩盖具体问题（比如资产涨得好但仓位已经过高）。"""
-    cash_star = {"green": 5, "normal": 4, "yellow": 3, "red": 1}.get(cash.get("level"), 3)
-    if cash_plan.get("status") == "insufficient":
-        cash_star = min(cash_star, 2)
-    elif cash_plan.get("status") == "tight":
-        cash_star = min(cash_star, 3)
+def _investment_status(asset: dict, cash: dict, cash_plan: dict,
+                       discipline_stats: dict, allocation: list[dict],
+                       guide: dict) -> dict:
+    """首页首屏的长期投资状态摘要。
 
-    rate = discipline_stats["total"].get("completion_rate")
-    if rate is None:
-        disc_star = 3
+    这里只汇总已存在的资产、现金流和计划事实，不给行情做预测，也不把信号阅读
+    情况当成用户行为。投资阶段是当前资金结构的解释标签，不是评分。
+    """
+    from monitor import plan_execution_service as execution_service
+
+    cash_ratio = float(asset.get("cash_ratio") or 0.0)
+    allocation_params = db.get_strategy_params("allocation")
+    cash_target = float(allocation_params.get("cash_target_weight") or 0.0) / 100.0
+    if (cash_plan.get("available_cash") or 0.0) <= 0 or cash.get("level") == "red":
+        stage, stage_code = "防守期", "defensive"
+    elif cash_ratio > cash_target + 0.10:
+        stage, stage_code = "建仓期", "building"
     else:
-        disc_star = 5 if rate >= 0.9 else 4 if rate >= 0.7 else 3 if rate >= 0.5 else 2
+        stage, stage_code = "稳定期", "steady"
 
-    active_warnings = sum(1 for s in db.recent_signals(50)
-                          if s.get("handled_at") is None
-                          and s.get("level") in ("red", "strong", "extreme",
-                                                 "opportunity", "insufficient"))
-    risk_star = 5 - min(4, active_warnings)
+    executions = execution_service.list_execution_instances(
+        end=_date.today().isoformat())
+    settled = [
+        row for row in executions if row.get("status") in {"completed", "waited"}
+    ]
+    latest = max(
+        settled, key=lambda row: (row.get("scheduled_date", ""), row.get("id", 0)),
+        default=None,
+    )
+    names = {item.code: item.name for item in db.all_etf_info()}
+    if latest:
+        latest_execution = {
+            "date": latest["scheduled_date"],
+            "code": latest["code"],
+            "name": names.get(latest["code"], latest["code"]),
+            "status": latest["status"],
+            "status_label": "已完成" if latest["status"] == "completed" else "按规则等待",
+            "actual_amount": latest.get("actual_amount") or 0.0,
+        }
+    else:
+        latest_execution = None
 
-    over = sum(1 for a in allocation if a["target_progress_status"] == "above_target_amount")
-    alloc_star = 5 if not allocation else max(1, 5 - over * 2)
+    horizon = cash_plan.get("horizon_months")
+    if cash_plan.get("status") == "sufficient":
+        plan_sustainability = f"未来{horizon:g}个月可持续" if horizon else "现金流可持续"
+    elif cash_plan.get("status") == "tight":
+        plan_sustainability = "现金流偏紧，建议检查投入节奏"
+    elif cash_plan.get("status") == "insufficient":
+        plan_sustainability = (
+            f"按当前计划约覆盖{horizon:g}个月，建议关注后续入金"
+            if horizon else "未来投入覆盖期较短，建议关注后续入金"
+        )
+    else:
+        plan_sustainability = "尚未配置现金流计划"
+
+    due_count = sum(
+        1 for row in guide.get("items", [])
+        if row.get("is_execution_day")
+    )
+    paused = [
+        row for row in guide.get("items", [])
+        if row.get("premium_paused")
+    ]
+    over_target = [
+        row for row in allocation
+        if row.get("target_progress_status") == "above_target_amount"
+    ]
+    if (cash_plan.get("available_cash") or 0.0) <= 0:
+        current_action = "可投资现金不足，先保留安全垫"
+        action_level = "danger"
+    elif paused:
+        current_action = "保持基础计划，暂停高溢价标的增强"
+        action_level = "warning"
+    elif over_target:
+        current_action = "继续执行计划，优先补足低配资产"
+        action_level = "warning"
+    elif due_count:
+        current_action = f"今日有{due_count}项计划，按计划执行"
+        action_level = "primary"
+    else:
+        current_action = "继续执行计划，无需调整"
+        action_level = "success"
 
     return {
-        "cash_safety": cash_star,
-        "discipline": disc_star,
-        "risk_exposure": risk_star,
-        "allocation_fit": alloc_star,
-        "note": "四个维度各自独立展示，不做加权总分",
+        "stage": stage,
+        "stage_code": stage_code,
+        "cash_ratio": cash_ratio,
+        "cash_label": cash.get("label", "—"),
+        "plan_sustainability": plan_sustainability,
+        "latest_execution": latest_execution,
+        "current_action": current_action,
+        "action_level": action_level,
+        "scheduled_count": discipline_stats["total"].get("scheduled_count", 0),
+        "completed_count": discipline_stats["total"].get("completed_count", 0),
     }
+
+
+def _funding_status(capacity: dict) -> dict:
+    from monitor import plan_execution_service as execution_service
+
+    today = _date.today()
+    month_start = today.replace(day=1).isoformat()
+    rows = execution_service.list_execution_instances(
+        start=month_start, end=today.isoformat())
+    advised = [row for row in rows if row.get("advice_generated_at")]
+    executed = [
+        row for row in rows
+        if row.get("lifecycle_status") != "not_started"
+    ]
+    return {
+        "cash": capacity.get("current_cash"),
+        "min_cash": capacity.get("min_cash"),
+        "available_cash": capacity.get("available_cash"),
+        "coverage_month": capacity.get("coverage_month"),
+        "capacity_status": capacity.get("capacity_status"),
+        "label": capacity.get("label"),
+        "monthly_suggested": round(sum(
+            float(row.get("suggested_amount") or 0.0) for row in advised), 2),
+        # 实际投入是交易事实，不能要求历史实例必须具备 Phase 1.5 建议快照。
+        "monthly_actual": round(sum(
+            float(row.get("actual_amount") or 0.0) for row in executed), 2),
+    }
+
+
+def _risk_exposure_star(signals: list[dict], cash: dict, cash_plan: dict,
+                        allocation: list[dict]) -> int:
+    """根据最新一次市场事实、现金和仓位计算风险暴露。
+
+    viewed_at / handled_at 只是阅读状态，不能改变风险本身。信号列表可能包含多天历史，
+    因此只取最新有信号日期，避免旧风险永久压低当前状态。机会等级不等于风险等级，
+    这里只识别明确的溢价/极端波动/现金不足类风险枚举。
+    """
+    dated_signals = [s for s in signals if s.get("ts")]
+    latest_date = max((s["ts"][:10] for s in dated_signals), default=None)
+    latest_signals = [
+        s for s in dated_signals if latest_date and s["ts"].startswith(latest_date)
+    ]
+    levels = {s.get("level") for s in latest_signals}
+
+    market_penalty = 2 if levels & {"strong", "extreme"} else 1 if "red" in levels else 0
+    cash_penalty = int(
+        cash.get("level") == "red"
+        or cash_plan.get("status") == "insufficient"
+    )
+    position_penalty = int(any(
+        row.get("target_progress_status") == "above_target_amount"
+        for row in allocation
+    ))
+    return max(1, 5 - min(4, market_penalty + cash_penalty + position_penalty))
 
 
 def _wealth_glance() -> dict:

@@ -162,12 +162,11 @@ onMounted(load)
               <el-input-number v-model="planForm.min_cash" :min="0" :step="10000"
                                style="width: 100%" />
             </el-form-item>
-            <el-form-item label="每月计划投入">
-              <el-input-number v-model="planForm.monthly_invest_amount" :min="0" :step="1000"
-                               style="width: 100%" />
-              <span class="muted">
-                按当前定投计划折算约 {{ money(cashPlan?.suggested_monthly) }}
-              </span>
+            <el-form-item label="月均基础计划">
+              <div>
+                <strong>{{ money(cashPlan?.evaluation?.monthly_invest ?? cashPlan?.suggested_monthly) }}</strong>
+                <div class="muted">根据所有启用中的定投计划自动计算</div>
+              </div>
             </el-form-item>
             <el-form-item label="前瞻月数">
               <el-input-number v-model="planForm.emergency_months" :min="1" :max="60" :step="1"
@@ -176,9 +175,8 @@ onMounted(load)
           </el-form>
           <el-button type="primary" :loading="submitting" @click="saveCashPlan">保存</el-button>
           <div class="disclaimer" style="margin-top: 12px">
-            这里的月投入是你自己定的数，系统不会用定投计划的实时金额自动覆盖它——
-            后者会被溢价/回撤触发的加码放大，若安全垫判断跟着它浮动，就会出现
-            "系统自己加了码，又用加码后的数字说你现金不够"的自相矛盾。
+            现金流计划只配置安全垫和评估周期；未来基础投入统一来自启用中的定投计划，
+            不再维护第二套“每月计划投入”口径。市场增强金额会在每期建议中单独记录。
           </div>
         </el-card>
       </el-col>

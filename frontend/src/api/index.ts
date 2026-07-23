@@ -59,6 +59,8 @@ export const api = {
   positions: () => get<any>('/positions'),
   trades: (code?: string) => get<any[]>('/trades', code ? { code } : undefined),
   createTrade: (body: object) => post<any>('/trades', body),
+  linkTradePlan: (tradeId: number, body: object) =>
+    http.patch(`/trades/${tradeId}/plan-execution`, body).then((r) => r.data),
   syncPosition: (code: string, body: object) => post<any>(`/positions/${code}/sync`, body),
   cash: () => get<any>('/cash'),
   changeCash: (body: object) => post<any>('/cash', body),
@@ -74,6 +76,7 @@ export const api = {
 
   plans: () => get<any>('/plans'),
   setPlan: (body: object) => put<any>('/plans', body),
+  planExecutions: (params?: object) => get<any[]>('/plan-executions', params),
   checkins: (params?: object) => get<any[]>('/dca-checkin', params),
   addCheckin: (body: object) => post<any>('/dca-checkin', body),
 

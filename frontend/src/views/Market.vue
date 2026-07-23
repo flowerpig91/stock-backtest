@@ -10,7 +10,7 @@ import {
 import { CanvasRenderer } from 'echarts/renderers'
 import { api } from '@/api'
 import {
-  money, label, ZONE_LABEL, ZONE_TAG, VALUATION_LABEL, VALUATION_TAG,
+  money, percent, label, ZONE_LABEL, ZONE_TAG, VALUATION_LABEL, VALUATION_TAG,
   ATTENTION_LABEL, SIGNAL_TYPE_LABEL, SIGNAL_LEVEL_LABEL, signalLevelTag,
   MARKET_STATE_LABEL, MARKET_STATE_TAG,
 } from '@/utils/format'
@@ -25,6 +25,7 @@ const signals = ref<any[]>([])
 const marketState = ref<any>(null)
 const watchlist = ref<any[]>([])
 const review = ref<any>(null)
+const reviewTrades = ref<any[]>([])
 const reviewLoading = ref(false)
 const now = new Date()
 const reviewMonth = ref(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`)
@@ -49,18 +50,26 @@ const PREMIUM_STATUS_TEXT: Record<string, string> = {
   discount: '场内折价', premium_data_invalid: '数据异常',
 }
 
+const CASH_SOURCE_LABEL: Record<string, string> = {
+  historical_cash: '期初结转',
+  deposit: '入金',
+  income: '收入',
+  transfer_in: '账户转入',
+}
+
 async function load() {
   loading.value = true
   try {
-    const [r, s, m, w, rv] = await Promise.all([
+    const [r, s, m, w, rv, trades] = await Promise.all([
       api.dailyReport(30), api.signals(100), api.marketState(),
-      api.watchlist(), api.monthlyReview(now.getFullYear(), now.getMonth() + 1),
+      api.watchlist(), api.monthlyReview(now.getFullYear(), now.getMonth() + 1), api.trades(),
     ])
     reports.value = r
     signals.value = s
     marketState.value = m
     watchlist.value = w
     review.value = rv
+    reviewTrades.value = trades
     if (!selectedCode.value && w.length) selectedCode.value = w[0].code
   } finally {
     loading.value = false
@@ -72,7 +81,9 @@ async function loadReview(value: string | null) {
   const [year, month] = value.split('-').map(Number)
   reviewLoading.value = true
   try {
-    review.value = await api.monthlyReview(year, month)
+    const [monthly, trades] = await Promise.all([api.monthlyReview(year, month), api.trades()])
+    review.value = monthly
+    reviewTrades.value = trades
   } finally {
     reviewLoading.value = false
   }
@@ -81,6 +92,32 @@ async function loadReview(value: string | null) {
 const disableFutureMonth = (d: Date) =>
   d.getFullYear() > now.getFullYear()
   || (d.getFullYear() === now.getFullYear() && d.getMonth() > now.getMonth())
+
+const monthlyBehavior = computed(() => {
+  const month = reviewMonth.value
+  const rows = reviewTrades.value.filter((row: any) => row.date?.startsWith(month))
+  const scheduledPlans = new Set(
+    rows.filter((row: any) => row.execution_type === 'scheduled_dca' && row.plan_execution_id)
+      .map((row: any) => row.plan_execution_id),
+  )
+  return {
+    scheduled: scheduledPlans.size,
+    manual: rows.filter((row: any) => row.execution_type === 'manual_buy').length,
+    rebalance: rows.filter((row: any) => row.execution_type === 'rebalance').length,
+  }
+})
+
+const capacityTag = computed(() => ({
+  healthy: 'success',
+  attention: 'warning',
+  insufficient: 'danger',
+  unconfigured: 'info',
+}[review.value?.investment_capacity?.status] ?? 'info'))
+
+function signedCash(value: number | null | undefined) {
+  if (value == null) return '—'
+  return `${value >= 0 ? '+' : '-'}${money(Math.abs(value))}`
+}
 
 async function loadDetail(code: string) {
   if (!code) return
@@ -188,9 +225,9 @@ const premiumOption = computed(() => {
   }
 })
 
-async function ack(id: number, handled: boolean) {
-  await api.ackSignal(id, handled)
-  ElMessage.success(handled ? '已标记处理' : '已标记查看')
+async function markRead(id: number) {
+  await api.ackSignal(id, false)
+  ElMessage.success('已读')
   signals.value = await api.signals(100)
 }
 
@@ -409,18 +446,12 @@ onMounted(async () => {
             </template>
           </el-table-column>
           <el-table-column prop="strategy_version" label="规则版本" width="95" />
-          <el-table-column label="确认" width="160">
+          <el-table-column label="阅读" width="100">
             <template #default="{ row }">
-              <el-tag v-if="row.handled_at" type="success" size="small">已处理</el-tag>
-              <template v-else>
-                <el-button link size="small" :disabled="!!row.viewed_at"
-                           @click="ack(row.id, false)">
-                  {{ row.viewed_at ? '已查看' : '标记查看' }}
-                </el-button>
-                <el-button link type="primary" size="small" @click="ack(row.id, true)">
-                  标记处理
-                </el-button>
-              </template>
+              <el-tag v-if="row.viewed_at || row.handled_at" type="info" size="small">已读</el-tag>
+              <el-button v-else link type="primary" size="small" @click="markRead(row.id)">
+                标记已读
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -435,6 +466,7 @@ onMounted(async () => {
                           :disabled-date="disableFutureMonth" @change="loadReview" />
         </div>
         <template v-if="review">
+          <h3 class="review-section-title">1. 投资习惯</h3>
           <el-row :gutter="16" class="mb16 review-stats" v-loading="reviewLoading">
             <el-col :span="6" class="review-stat-col">
               <el-card shadow="never" class="review-stat-card">
@@ -468,18 +500,234 @@ onMounted(async () => {
             <el-col :span="6" class="review-stat-col">
               <el-card shadow="never" class="review-stat-card">
                 <div class="el-statistic">
-                  <div class="el-statistic__head">纪律完成度</div>
+                  <div class="el-statistic__head">计划执行</div>
                   <div class="el-statistic__content">
                     <span class="el-statistic__number">
-                      {{ review.discipline?.total?.done ?? 0 }}/{{ review.discipline?.total?.planned ?? 0 }}
+                      {{ review.discipline?.total?.completed_count ?? 0 }}/
+                      {{ review.discipline?.total?.scheduled_count ?? 0 }}
                     </span>
                   </div>
                 </div>
-                <div class="muted">{{ review.discipline?.total?.rating ?? '—' }}</div>
+                <div class="muted">
+                  等待 {{ review.discipline?.total?.waited ?? 0 }} ·
+                  错过 {{ review.discipline?.total?.missed ?? 0 }}
+                </div>
               </el-card>
             </el-col>
           </el-row>
 
+          <el-row :gutter="16" class="mb16" v-loading="reviewLoading">
+            <el-col :span="8">
+              <el-card shadow="never">
+                <template #header>计划执行</template>
+                <el-descriptions :column="2" border size="small">
+                  <el-descriptions-item label="应执行">
+                    {{ review.discipline?.total?.scheduled_count ?? 0 }} 次
+                  </el-descriptions-item>
+                  <el-descriptions-item label="已完成">
+                    {{ review.discipline?.total?.completed_count ?? 0 }} 次
+                  </el-descriptions-item>
+                  <el-descriptions-item label="等待">
+                    {{ review.discipline?.total?.waited ?? 0 }} 次
+                  </el-descriptions-item>
+                  <el-descriptions-item label="错过">
+                    {{ review.discipline?.total?.missed ?? 0 }} 次
+                  </el-descriptions-item>
+                </el-descriptions>
+              </el-card>
+            </el-col>
+            <el-col :span="8">
+              <el-card shadow="never">
+                <template #header>资金投入</template>
+                <el-descriptions :column="1" border size="small">
+                  <el-descriptions-item label="计划">
+                    {{ money(review.discipline?.total?.planned_amount ?? 0) }}
+                  </el-descriptions-item>
+                  <el-descriptions-item label="实际">
+                    {{ money(review.discipline?.total?.actual_amount ?? 0) }}
+                  </el-descriptions-item>
+                </el-descriptions>
+              </el-card>
+            </el-col>
+            <el-col :span="8">
+              <el-card shadow="never">
+                <template #header>交易行为</template>
+                <el-descriptions :column="1" border size="small">
+                  <el-descriptions-item label="完成基础定投">
+                    {{ monthlyBehavior.scheduled }} 次计划
+                  </el-descriptions-item>
+                  <el-descriptions-item label="自主买入">
+                    {{ monthlyBehavior.manual }} 次
+                  </el-descriptions-item>
+                  <el-descriptions-item label="调仓">
+                    {{ monthlyBehavior.rebalance }} 次
+                  </el-descriptions-item>
+                </el-descriptions>
+              </el-card>
+            </el-col>
+          </el-row>
+
+          <el-card shadow="never" class="mb16" v-loading="reviewLoading">
+            <template #header>
+              <span>投资建议反馈</span>
+              <span class="muted">　建议与执行只做事实对照，不评分</span>
+            </template>
+            <el-row :gutter="16">
+              <el-col :span="6"><div class="cash-flow-item">
+                <span class="muted">基础计划</span>
+                <b class="cash-flow-value">
+                  {{ money(review.recommendation_feedback?.planned_amount ?? 0) }}
+                </b>
+              </div></el-col>
+              <el-col :span="6"><div class="cash-flow-item">
+                <span class="muted">规则建议</span>
+                <b class="cash-flow-value">
+                  {{ money(review.recommendation_feedback?.rule_suggested_amount ?? 0) }}
+                </b>
+              </div></el-col>
+              <el-col :span="6"><div class="cash-flow-item">
+                <span class="muted">最终建议</span>
+                <b class="cash-flow-value">
+                  {{ money(review.recommendation_feedback?.suggested_amount ?? 0) }}
+                </b>
+              </div></el-col>
+              <el-col :span="6"><div class="cash-flow-item">
+                <span class="muted">实际执行</span>
+                <b class="cash-flow-value">
+                  {{ money(review.recommendation_feedback?.actual_amount ?? 0) }}
+                </b>
+                <small class="muted">
+                  建议执行率
+                  {{ review.recommendation_feedback?.suggested_execution_rate != null
+                    ? percent(review.recommendation_feedback.suggested_execution_rate) : '—' }}
+                  · 额外投入 {{ money(review.recommendation_feedback?.extra_amount ?? 0) }}
+                </small>
+              </div></el-col>
+            </el-row>
+            <div v-if="!review.recommendation_feedback?.snapshot_available"
+                 class="muted capacity-note">
+              本月历史执行实例没有建议快照，暂不使用当前规则反推历史建议。
+            </div>
+          </el-card>
+
+          <h3 class="review-section-title">2. 资金流</h3>
+          <el-card shadow="never" class="mb16 cash-flow-card" v-loading="reviewLoading">
+            <template #header>
+              <div class="cash-flow-header">
+                <div>
+                  <b>本月资金流</b>
+                  <span class="muted">　钱如何进入现金池、投入市场，以及还可支持多久</span>
+                </div>
+                <el-tag :type="capacityTag">
+                  {{ review.investment_capacity?.label ?? '暂无数据' }}
+                </el-tag>
+              </div>
+            </template>
+            <el-row :gutter="16">
+              <el-col :span="6">
+                <div class="cash-flow-item">
+                  <span class="muted">现金流入</span>
+                  <b class="cash-flow-value pnl-up">
+                    {{ signedCash(review.cash_flow?.income) }}
+                  </b>
+                  <small class="muted">本月新增资金</small>
+                </div>
+              </el-col>
+              <el-col :span="6">
+                <div class="cash-flow-item">
+                  <span class="muted">投资投入</span>
+                  <b class="cash-flow-value pnl-down">
+                    -{{ money(review.cash_flow?.investment_outflow ?? 0) }}
+                  </b>
+                  <small class="muted">ETF 买入实际支出</small>
+                </div>
+              </el-col>
+              <el-col :span="6">
+                <div class="cash-flow-item">
+                  <span class="muted">现金变化</span>
+                  <b class="cash-flow-value"
+                     :class="(review.cash_flow?.change ?? 0) >= 0 ? 'pnl-up' : 'pnl-down'">
+                    {{ signedCash(review.cash_flow?.change) }}
+                  </b>
+                  <small class="muted">
+                    期初 {{ money(review.cash_flow?.begin_cash ?? 0) }}
+                  </small>
+                </div>
+              </el-col>
+              <el-col :span="6">
+                <div class="cash-flow-item">
+                  <span class="muted">期末现金</span>
+                  <b class="cash-flow-value">{{ money(review.cash_flow?.end_cash ?? 0) }}</b>
+                  <small class="muted">截至 {{ review.cash_flow?.end }}</small>
+                </div>
+              </el-col>
+            </el-row>
+
+            <el-divider />
+            <div class="capacity-row">
+              <div>
+                <span class="muted">现金覆盖能力</span>
+                <div class="capacity-value">
+                  <b>
+                    {{ review.investment_capacity?.coverage_month != null
+                      ? `${review.investment_capacity.coverage_month} 个月`
+                      : '暂无计划' }}
+                  </b>
+                  <span class="muted">
+                    　当前现金 {{ money(review.investment_capacity?.cash ?? 0) }} ·
+                    未来{{ review.investment_capacity?.horizon_months ?? 6 }}个月基础计划
+                    {{ money(review.investment_capacity?.future_plan ?? 0) }}
+                  </span>
+                </div>
+              </div>
+              <el-tag :type="capacityTag" effect="light" size="large">
+                {{ review.investment_capacity?.label }}
+              </el-tag>
+            </div>
+            <div class="muted capacity-note">
+              覆盖月数 = 当前现金 ÷ 未来月平均基础计划投入。现金代表安全垫和未来投入能力，
+              不是越少越好。
+            </div>
+            <div class="cash-equation">
+              <span>期初 {{ money(review.cash_flow?.begin_cash ?? 0) }}</span>
+              <b>+</b><span>新增资金 {{ money(review.cash_flow?.income ?? 0) }}</span>
+              <b>+</b><span>卖出回款 {{ money(review.cash_flow?.sale_proceeds ?? 0) }}</span>
+              <b>-</b><span>投资支出 {{ money(review.cash_flow?.investment_outflow ?? 0) }}</span>
+              <b>-</b><span>其他支出 {{ money(review.cash_flow?.other_outflow ?? 0) }}</span>
+              <b>=</b><span>期末 {{ money(review.cash_flow?.end_cash ?? 0) }}</span>
+            </div>
+
+            <el-collapse class="cash-source-collapse">
+              <el-collapse-item name="sources">
+                <template #title>
+                  <b>资金来源明细</b>
+                  <span class="muted">
+                    　{{ review.cash_flow?.sources?.length ?? 0 }} 类来源
+                  </span>
+                </template>
+                <el-table :data="review.cash_flow?.sources ?? []" size="small"
+                          empty-text="本月没有新增现金流入">
+                  <el-table-column prop="name" label="资金来源" min-width="180" />
+                  <el-table-column label="台账类型" width="130">
+                    <template #default="{ row }">
+                      {{ CASH_SOURCE_LABEL[row.type] ?? '其他入金' }}
+                    </template>
+                  </el-table-column>
+                  <el-table-column label="金额" width="150" align="right">
+                    <template #default="{ row }">
+                      <span class="pnl-up">+{{ money(row.amount, 2) }}</span>
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <div v-if="review.cash_flow?.other_change" class="muted other-change">
+                  其他现金变化 {{ signedCash(review.cash_flow.other_change) }}：
+                  可能来自卖出、出金、分红或历史台账差异，不计入“新增资金”和“ETF买入”。
+                </div>
+              </el-collapse-item>
+            </el-collapse>
+          </el-card>
+
+          <h3 class="review-section-title">3. 市场环境与持仓变化</h3>
           <el-row :gutter="16" v-loading="reviewLoading">
             <el-col :span="12">
               <el-card shadow="never" style="height: 100%">
@@ -549,6 +797,58 @@ onMounted(async () => {
   gap: 12px;
   margin-bottom: 16px;
   color: var(--el-text-color-regular);
+}
+
+.review-section-title {
+  margin: 20px 0 12px;
+  font-size: 17px;
+}
+
+.cash-flow-header,
+.capacity-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.cash-flow-item {
+  min-height: 86px;
+  padding: 4px 14px;
+  border-right: 1px solid var(--el-border-color-lighter);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cash-flow-value {
+  font-size: 24px;
+  line-height: 1.15;
+}
+
+.capacity-value {
+  margin-top: 7px;
+  font-size: 16px;
+}
+
+.capacity-note,
+.other-change {
+  margin-top: 10px;
+}
+
+.cash-source-collapse {
+  margin-top: 14px;
+}
+
+.cash-equation {
+  margin-top: 14px;
+  padding: 12px;
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
 }
 
 .review-stat-col {

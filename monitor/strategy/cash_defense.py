@@ -16,6 +16,9 @@ evaluate_cash 按现金占总资产的比例分四档（阈值来自 strategy_co
 """
 from __future__ import annotations
 
+import calendar
+from datetime import date, timedelta
+
 _DEFAULTS = {"red": 10.0, "yellow": 30.0, "green": 50.0}
 
 
@@ -56,12 +59,9 @@ def evaluate_cash(cash: float, total_asset: float) -> dict:
 
 def evaluate_cash_plan(current_cash: float | None = None) -> dict:
     """
-    现金流计划前瞻：按 cash_plan 里配置的月度投入和前瞻窗口，算未来 N 个月投完之后
-    还剩多少现金，够不够守住 min_cash 安全垫。
-
-    monthly_invest_amount 用的是 cash_plan 里用户自己填的数，**不是** investment_plan
-    里的实时金额——后者会被溢价/回撤触发的加码倍数放大，如果安全垫判断跟着它浮动，
-    会出现"系统自己加了码，又用加码后的数字说你现金不够"的自相矛盾。
+    现金流计划前瞻：安全垫和评估周期来自 cash_plan，未来投入需求来自 active
+    investment_plan 的真实执行日历。cash_plan.monthly_invest_amount 仅保留旧接口兼容，
+    不再参与正式资金能力判断。
 
     Returns:
         {status, emoji, label, action, current_cash, horizon_months,
@@ -78,44 +78,111 @@ def evaluate_cash_plan(current_cash: float | None = None) -> dict:
                 "monthly_invest": None, "projected_invest": None,
                 "remaining_after": None, "min_cash": None}
 
-    cash = current_cash if current_cash is not None else db.get_cash()
-    monthly = plan.get("monthly_invest_amount") or 0.0
-    months = plan.get("emergency_months") or 0.0
-    min_cash = plan.get("min_cash") or 0.0
+    capacity = evaluate_funding_capacity(current_cash=current_cash)
+    status = {
+        "healthy": "sufficient",
+        "attention": "tight",
+        "insufficient": "insufficient",
+        "unconfigured": "unconfigured",
+    }[capacity["capacity_status"]]
+    emoji = {
+        "sufficient": "🟢", "tight": "🟡",
+        "insufficient": "🔴", "unconfigured": "⚪",
+    }[status]
+    return {
+        "status": status,
+        "emoji": emoji,
+        "label": capacity["label"],
+        "action": capacity["action"],
+        "current_cash": capacity["current_cash"],
+        "horizon_months": capacity["horizon_months"],
+        # 正式口径来自 active investment_plan；保留旧键名兼容现有页面。
+        "monthly_invest": capacity["monthly_average_plan"],
+        "projected_invest": capacity["future_plan"],
+        "remaining_after": capacity["remaining_after"],
+        "min_cash": capacity["min_cash"],
+        "available_cash": capacity["available_cash"],
+        "coverage_month": capacity["coverage_month"],
+        "capacity_status": capacity["capacity_status"],
+        "configured_monthly_invest": plan.get("monthly_invest_amount") or 0.0,
+    }
 
-    projected = monthly * months
-    remaining = cash - projected
 
-    if remaining >= min_cash:
-        status, emoji, label, action = (
-            "sufficient", "🟢", "充足",
-            f"按计划投入 {months:g} 个月后仍剩 {remaining:,.0f}，高于安全垫 {min_cash:,.0f}")
-    elif remaining >= 0:
-        status, emoji, label, action = (
-            "tight", "🟡", "偏紧",
-            f"按计划投入 {months:g} 个月后剩 {remaining:,.0f}，已低于安全垫 {min_cash:,.0f}，"
-            "考虑降低月投入或补充入金")
+def evaluate_funding_capacity(
+    current_cash: float | None = None,
+    as_of: date | None = None,
+) -> dict:
+    """统一资金能力口径：现金事实 + 安全垫 + active 计划真实日历。"""
+    from monitor import database as db
+    from monitor import plan_execution_service as execution_service
+
+    plan = db.get_cash_plan() or {}
+    cash = float(current_cash if current_cash is not None else db.get_cash() or 0.0)
+    min_cash = float(plan.get("min_cash") or 0.0)
+    months = int(plan.get("emergency_months") or 6)
+    months = max(1, months)
+    start = as_of or date.today()
+    end = _add_months(start, months) - timedelta(days=1)
+
+    future_plan = 0.0
+    for investment_plan in db.get_investment_plans():
+        if investment_plan.get("status") != "active":
+            continue
+        amount = float(investment_plan.get("normal_amount") or 0.0)
+        if amount <= 0:
+            continue
+        count = len(execution_service.scheduled_dates(investment_plan, start, end))
+        future_plan += amount * count
+
+    future_plan = round(future_plan, 2)
+    monthly_average = round(future_plan / months, 2)
+    coverage = round(cash / monthly_average, 1) if monthly_average > 0 else None
+    available = round(max(0.0, cash - min_cash), 2)
+    remaining = round(cash - future_plan, 2)
+    if coverage is None:
+        capacity_status, label = "unconfigured", "暂无未来投入计划"
+    elif coverage >= 12:
+        capacity_status, label = "healthy", "资金充足"
+    elif coverage >= 6:
+        capacity_status, label = "attention", "需要关注"
     else:
-        status, emoji, label, action = (
-            "insufficient", "🔴", "不足",
-            f"按计划投入 {months:g} 个月需要 {projected:,.0f}，现金仅 {cash:,.0f}，"
-            "计划无法维持，需调整月投入或补充入金")
+        capacity_status, label = "insufficient", "未来计划可能不足"
 
-    return {"status": status, "emoji": emoji, "label": label, "action": action,
-            "current_cash": round(cash, 2), "horizon_months": months,
-            "monthly_invest": monthly, "projected_invest": round(projected, 2),
-            "remaining_after": round(remaining, 2), "min_cash": min_cash}
+    action = (
+        f"当前可投资 {available:,.0f}，按 active 计划约可覆盖 "
+        + (f"{coverage:g} 个月" if coverage is not None else "—")
+    )
+    return {
+        "current_cash": round(cash, 2),
+        "min_cash": round(min_cash, 2),
+        "available_cash": available,
+        "horizon_months": months,
+        "future_plan": future_plan,
+        "monthly_average_plan": monthly_average,
+        "coverage_month": coverage,
+        "capacity_status": capacity_status,
+        "label": label,
+        "action": action,
+        "remaining_after": remaining,
+    }
 
 
 def suggested_monthly_invest() -> float:
-    """从 investment_plan 折算的月度投入参考值，供 UI 填表时提示用。
-    只是"建议值"，不自动写进 cash_plan（理由见 evaluate_cash_plan 的说明）。"""
+    """从 active investment_plan 折算的月度基础投入参考值。"""
     from monitor import database as db
 
     total = 0.0
     for p in db.get_investment_plans():
-        if p.get("status") == "disabled":
+        if p.get("status") != "active":
             continue
         amount = p.get("normal_amount") or 0.0
         total += amount * (52 / 12) if p.get("frequency") == "weekly" else amount
     return round(total, 2)
+
+
+def _add_months(value: date, months: int) -> date:
+    month_index = value.month - 1 + months
+    year = value.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return date(year, month, day)

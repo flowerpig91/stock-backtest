@@ -104,6 +104,7 @@ def generate_advice(data: dict[str, Any], config: AdviceConfig = DEFAULT_CONFIG)
     premium_analysis = data.get("premium_analysis") or None
     is_qdii = bool(data.get("is_qdii"))
     is_execution_day = bool(data.get("is_execution_day"))
+    defer_cash_allocation = bool(data.get("defer_cash_allocation"))
     market_data_available = bool(data.get("market_data_available", zone != "unknown"))
 
     market_multiplier = max(0.0, config.market_multipliers.get(zone, 1.0))
@@ -230,7 +231,8 @@ def generate_advice(data: dict[str, Any], config: AdviceConfig = DEFAULT_CONFIG)
         reasons.append("今天不是该计划的执行日，仅展示本期规则结果")
 
     suggested = round(base * final_multiplier, 2)
-    if suggested > cash:
+    rule_suggested_amount = suggested
+    if not defer_cash_allocation and suggested > cash:
         suggested = round(cash, 2)
         final_multiplier = round(suggested / base, 2) if base > 0 else 0.0
         action = "reduce_dca" if suggested > 0 else "pause_purchase"
@@ -276,7 +278,9 @@ def generate_advice(data: dict[str, Any], config: AdviceConfig = DEFAULT_CONFIG)
         "position_multiplier": round(position_multiplier, 2),
         "calculated_multiplier_before_schedule": calculated_before_schedule,
         "final_multiplier": final_multiplier,
-        "base_dca_amount": round(base, 2), "suggested_amount": suggested,
+        "base_dca_amount": round(base, 2),
+        "rule_suggested_amount": rule_suggested_amount,
+        "suggested_amount": suggested,
         "is_execution_day": is_execution_day,
         "action": action, "reason_codes": list(dict.fromkeys(reason_codes)),
         "explanation": explanation, "reasons": reasons,

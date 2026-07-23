@@ -34,17 +34,18 @@ def build_monthly_review(year: int, month: int) -> dict:
 
     start = f"{year}-{month:02d}-01"
     end = f"{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}"
+    data_end = min(end, _date.today().isoformat())
 
     name_by_code = {e.code: e.name for e in db.all_etf_info()}
 
     # ── 本月操作 / 实际投入 ──
     # 复盘页的“投入”表达投进 ETF 的金额，不是账户充值金额。
-    trades = _month_trades(db, start, end, name_by_code)
+    trades = _month_trades(db, start, data_end, name_by_code)
     invested = round(sum(t["buy_amount"] for t in trades), 2)
 
     # ── 资产：月初取"月首日或之前最近一条"（月初可能不是交易日）──
     snap_start = db.get_snapshot_on_or_before(start)
-    snaps = db.get_snapshots_range(start, end)
+    snaps = db.get_snapshots_range(start, data_end)
     snap_end = snaps[-1] if snaps else None
 
     asset_start = snap_start.total_asset if snap_start else None
@@ -61,7 +62,7 @@ def build_monthly_review(year: int, month: int) -> dict:
     asset_change = (round(asset_end - asset_start, 2)
                     if asset_start is not None and asset_end is not None else None)
     # ── 贡献归因 ──
-    attribution = _attribution(db, start, end, name_by_code)
+    attribution = _attribution(db, start, data_end, name_by_code)
     ranked = [a for a in attribution if a["contribution"] is not None]
     ranked.sort(key=lambda x: x["contribution"], reverse=True)
     best = ranked[0] if ranked else None
@@ -75,7 +76,10 @@ def build_monthly_review(year: int, month: int) -> dict:
                    if complete else "缺少该月持仓或价格记录，暂无法准确计算")
 
     # ── 纪律 ──
-    discipline = disc.compute_discipline(period="custom", start=start, end=end)
+    discipline = disc.compute_discipline(period="custom", start=start, end=data_end)
+    cash_flow = _cash_flow(db, start, data_end)
+    investment_capacity = _investment_capacity(db)
+    recommendation_feedback = _recommendation_feedback(db, start, data_end)
 
     return {
         "year": year, "month": month, "start": start, "end": end,
@@ -86,7 +90,195 @@ def build_monthly_review(year: int, month: int) -> dict:
         "profit_note": profit_note,
         "trades": trades, "attribution": attribution,
         "best": best, "worst": worst, "discipline": discipline,
+        "cash_flow": cash_flow,
+        "investment_capacity": investment_capacity,
+        "recommendation_feedback": recommendation_feedback,
     }
+
+
+def _recommendation_feedback(db, start: str, end: str) -> dict:
+    from monitor import plan_execution_service as execution_service
+
+    rows = execution_service.list_execution_instances(start=start, end=end)
+    advised = [
+        row for row in rows
+        if row.get("advice_generated_at")
+        and row.get("lifecycle_status") != "not_started"
+    ]
+    executed = [
+        row for row in rows
+        if row.get("lifecycle_status") != "not_started"
+    ]
+    planned = round(sum(
+        float(row.get("planned_amount") or 0.0) for row in advised), 2)
+    rule = round(sum(
+        float(row.get("rule_suggested_amount") or 0.0) for row in advised), 2)
+    suggested = round(sum(
+        float(row.get("suggested_amount") or 0.0) for row in advised), 2)
+    advised_actual = round(sum(
+        float(row.get("actual_amount") or 0.0) for row in advised), 2)
+    actual = round(sum(
+        float(row.get("actual_amount") or 0.0) for row in executed), 2)
+    manual = round(sum(
+        float(trade.net_amount or 0.0)
+        for trade in db.get_trades()
+        if start <= trade.date <= end
+        and trade.action == "buy"
+        and trade.execution_type == "manual_buy"
+    ), 2)
+    return {
+        "planned_amount": planned,
+        "rule_suggested_amount": rule,
+        "suggested_amount": suggested,
+        "actual_amount": actual,
+        "advised_actual_amount": advised_actual,
+        "extra_amount": round(max(0.0, advised_actual - suggested), 2),
+        "extra_manual_amount": manual,
+        "base_execution_rate": (
+            round(advised_actual / planned, 4) if planned > 0 else None
+        ),
+        "suggested_execution_rate": (
+            round(advised_actual / suggested, 4) if suggested > 0 else None
+        ),
+        "execution_count": len(advised),
+        "snapshot_available": bool(advised),
+    }
+
+
+def _cash_flow(db, start: str, end: str) -> dict:
+    """用现有现金台账和交易流水还原当月资金流，不新增资金事实。
+
+    balance 是按录入顺序形成的缓存；历史补录可能改变日期顺序，因此期初和期末
+    统一按 amount 累计。投资支出从 trade_logs 读取，只展示一次。
+    """
+    all_funds = db.get_account_funds()
+    month_funds = [
+        row for row in all_funds if start <= row["date"] <= end
+    ]
+    opening_rows = [
+        row for row in month_funds
+        if _is_opening_cash(row)
+    ]
+    begin_cash = round(sum(
+        _number(row.get("amount"))
+        for row in all_funds if row["date"] < start
+    ) + sum(_number(row.get("amount")) for row in opening_rows), 2)
+    end_cash = round(sum(
+        _number(row.get("amount"))
+        for row in all_funds if row["date"] <= end
+    ), 2)
+
+    income_types = {"deposit", "income", "transfer_in"}
+    income_rows = [
+        row for row in month_funds
+        if row.get("change_type") in income_types
+        and _number(row.get("amount")) > 0
+        and not _is_opening_cash(row)
+    ]
+    income = round(sum(_number(row["amount"]) for row in income_rows), 2)
+    month_trades = [
+        trade for trade in db.get_trades()
+        if start <= trade.date <= end
+    ]
+    investment_outflow = round(sum(
+        _number(trade.net_amount)
+        for trade in month_trades if trade.action == "buy"
+    ), 2)
+    sale_proceeds = round(sum(
+        _number(trade.net_amount)
+        for trade in month_trades if trade.action == "sell"
+    ), 2)
+    other_outflow = round(-sum(
+        min(0.0, _number(row.get("amount")))
+        for row in month_funds
+        if row.get("change_type") not in {"buy"}
+    ), 2)
+    other_inflow = round(sum(
+        max(0.0, _number(row.get("amount")))
+        for row in month_funds
+        if row.get("change_type") not in income_types | {"sell"}
+        and not _is_opening_cash(row)
+    ), 2)
+    sources: dict[tuple[str, str], float] = {}
+    if begin_cash:
+        sources[("historical_cash", "历史现金")] = begin_cash
+    type_labels = {
+        "deposit": "其他入金",
+        "income": "收入",
+        "transfer_in": "账户转入",
+    }
+    for row in income_rows:
+        source_type = row.get("change_type") or "deposit"
+        # 用户填写的备注是目前唯一可用的来源说明；没有备注时不强行猜测。
+        note = (row.get("note") or "").strip()
+        source_name = (
+            type_labels.get(source_type, "其他入金")
+            if note in {"", "入金"} else note
+        )
+        key = (source_type, source_name)
+        sources[key] = sources.get(key, 0.0) + _number(row["amount"])
+
+    change = round(end_cash - begin_cash, 2)
+    explained_change = round(
+        income + sale_proceeds + other_inflow
+        - investment_outflow - other_outflow, 2)
+    return {
+        "begin_cash": begin_cash,
+        "income": income,
+        "investment_outflow": investment_outflow,
+        "sale_proceeds": sale_proceeds,
+        "other_inflow": other_inflow,
+        "other_outflow": other_outflow,
+        "end_cash": end_cash,
+        "change": change,
+        # 卖出、出金、分红等也会改变现金；单列差额可避免把它们误称为收入或投入。
+        "other_change": round(change - explained_change, 2),
+        "reconciliation_difference": round(change - explained_change, 2),
+        "sources": [
+            {
+                "type": source_type,
+                "name": name,
+                "amount": round(amount, 2),
+            }
+            for (source_type, name), amount in sorted(
+                sources.items(), key=lambda item: item[1], reverse=True
+            )
+        ],
+        "start": start,
+        "end": end,
+    }
+
+
+def _investment_capacity(db, horizon_months: int = 6) -> dict:
+    """复用统一资金能力口径；horizon_months 参数仅保留调用兼容。"""
+    from monitor.strategy import cash_defense
+
+    capacity = cash_defense.evaluate_funding_capacity()
+    return {
+        "cash": capacity["current_cash"],
+        "min_cash": capacity["min_cash"],
+        "available_cash": capacity["available_cash"],
+        "future_plan": capacity["future_plan"],
+        "horizon_months": capacity["horizon_months"],
+        "monthly_average_plan": capacity["monthly_average_plan"],
+        "coverage_month": capacity["coverage_month"],
+        "status": capacity["capacity_status"],
+        "label": capacity["label"],
+    }
+
+
+def _number(value) -> float:
+    """兼容早期 SQLite 中以带千分位字符串保存的金额。"""
+    if value in (None, ""):
+        return 0.0
+    if isinstance(value, str):
+        value = value.replace(",", "").strip()
+    return float(value or 0.0)
+
+
+def _is_opening_cash(row: dict) -> bool:
+    note = (row.get("note") or "").strip()
+    return "初始" in note or note == "历史现金"
 
 
 def _month_trades(db, start: str, end: str, name_by_code: dict) -> list[dict]:
@@ -168,6 +360,25 @@ def format_monthly_review(r: dict) -> str:
         L.append(f"本月收益：{r['profit']:+,.2f}（已剔除本月新投入）")
     else:
         L.append("本月收益：快照数据不足，无法计算")
+    L.append("")
+
+    cash_flow = r.get("cash_flow") or {}
+    capacity = r.get("investment_capacity") or {}
+    L.append("资金流：")
+    L.append(
+        f"  期初现金 {_fmt(cash_flow.get('begin_cash'))} + "
+        f"现金流入 {_fmt(cash_flow.get('income'))} - "
+        f"投资投入 {_fmt(cash_flow.get('investment_outflow'))}"
+    )
+    L.append(
+        f"  现金变化 {cash_flow.get('change', 0):+,.2f}，"
+        f"期末现金 {_fmt(cash_flow.get('end_cash'))}"
+    )
+    if capacity.get("coverage_month") is not None:
+        L.append(
+            f"  未来计划覆盖约 {capacity['coverage_month']:g} 个月"
+            f"（{capacity.get('label', '—')}）"
+        )
     L.append("")
 
     L.append("本月操作：")

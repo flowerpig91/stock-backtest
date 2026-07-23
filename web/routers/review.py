@@ -9,6 +9,7 @@ router = APIRouter(tags=["review"])
 
 
 @router.get("/monthly-review")
+@router.get("/review/monthly")
 def monthly_review(year: int | None = None,
                    month: int | None = Query(default=None, ge=1, le=12)) -> dict:
     """返回指定月份的复盘；不传参数时默认当前月。"""

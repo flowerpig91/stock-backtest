@@ -12,7 +12,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from monitor import database as db
 from monitor.portfolio import position_service as ps
-from web.schemas import CashIn, PositionSyncIn, TradeIn
+from web.schemas import CashIn, PositionSyncIn, TradeIn, TradePlanLinkIn
 
 router = APIRouter(tags=["positions"])
 
@@ -33,7 +33,9 @@ def create_trade(body: TradeIn) -> dict:
     """记一笔买/卖（模式A）。内部同时写 trade_logs + account_funds 并重算持仓。"""
     try:
         return ps.record_trade(body.code, body.action, body.shares, body.price,
-                               fee=body.fee, date=body.date, note=body.note)
+                               fee=body.fee, date=body.date, note=body.note,
+                               plan_execution_id=body.plan_execution_id,
+                               execution_type=body.execution_type)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 
@@ -42,9 +44,42 @@ def create_trade(body: TradeIn) -> dict:
 def list_trades(code: str | None = None, limit: int = Query(default=200, le=1000)) -> list[dict]:
     from dataclasses import asdict
     trades = db.get_trades(code=code)
+    from monitor import plan_execution_service as execution_service
+    executions = {
+        row["id"]: row for row in execution_service.list_execution_instances()
+    }
+    names = {item.code: item.name for item in db.all_etf_info()}
     # 仅接口展示按交易日期倒序；底层 get_trades 仍保持正序，供持仓重放计算使用。
     trades.sort(key=lambda t: (t.date, t.id or 0), reverse=True)
-    return [asdict(t) for t in trades[:limit]]
+    result = []
+    for trade in trades[:limit]:
+        row = asdict(trade)
+        execution = executions.get(trade.plan_execution_id)
+        row["plan_execution"] = (
+            {
+                "id": execution["id"],
+                "code": execution["code"],
+                "name": names.get(execution["code"], execution["code"]),
+                "scheduled_date": execution["scheduled_date"],
+                "planned_amount": execution["planned_amount"],
+                "status": execution["status"],
+            }
+            if execution else None
+        )
+        result.append(row)
+    return result
+
+
+@router.patch("/trades/{trade_id}/plan-execution")
+def link_trade_to_plan(trade_id: int, body: TradePlanLinkIn) -> dict:
+    """只更新计划关联元数据；交易金额、现金和持仓均不重放、不修改。"""
+    from monitor import plan_execution_service as execution_service
+
+    try:
+        return execution_service.associate_trade(
+            trade_id, body.plan_execution_id, body.execution_type)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @router.post("/positions/{code}/sync")
@@ -70,9 +105,20 @@ def list_sync_logs(code: str) -> list[dict]:
 @router.post("/cash")
 def change_cash(body: CashIn) -> dict:
     try:
-        fn = ps.deposit if body.action == "deposit" else ps.withdraw
-        balance = fn(body.amount, date=body.date,
-                     note=body.note or ("入金" if body.action == "deposit" else "出金"))
+        if body.action == "withdraw":
+            balance = ps.withdraw(
+                body.amount, date=body.date, note=body.note or "出金")
+        else:
+            default_note = {
+                "deposit": "入金",
+                "income": "收入",
+                "transfer_in": "账户转入",
+            }[body.action]
+            balance = ps.deposit(
+                body.amount, date=body.date,
+                note=body.note or default_note,
+                change_type=body.action,
+            )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     return {"action": body.action, "amount": body.amount, "balance": balance}

@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
+import AssetCurve from '@/components/AssetCurve.vue'
 import { money, signedMoney, percent, signedPercent, pnlClass, today } from '@/utils/format'
 
 const loading = ref(true)
@@ -9,7 +10,18 @@ const asset = ref<any>(null)
 const trades = ref<any[]>([])
 const cashInfo = ref<any>({ balance: 0, records: [] })
 const watchlist = ref<any[]>([])
+const executions = ref<any[]>([])
+const snapshots = ref<any[]>([])
 const tab = ref('trades')
+
+const EXECUTION_TYPE_LABEL: Record<string, string> = {
+  scheduled_dca: '基础定投',
+  enhanced_dca: '规则增强',
+  manual_buy: '自主买入',
+  rebalance: '调仓',
+  sell: '卖出',
+  unclassified: '待分类',
+}
 
 const codeOptions = computed(() => {
   const seen = new Map<string, string>()
@@ -21,13 +33,16 @@ const codeOptions = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [a, t, c, w] = await Promise.all([
-      api.positions(), api.trades(), api.cash(), api.watchlist(),
+    const [a, t, c, w, e, s] = await Promise.all([
+      api.positions(), api.trades(), api.cash(), api.watchlist(), api.planExecutions(),
+      api.snapshots(180),
     ])
     asset.value = a
     trades.value = t   // 后端已按交易日期、同日记录顺序倒序
     cashInfo.value = c
     watchlist.value = w
+    executions.value = e
+    snapshots.value = s
   } finally {
     loading.value = false
   }
@@ -37,12 +52,35 @@ async function load() {
 const tradeDlg = ref(false)
 const tradeForm = reactive({
   code: '', action: 'buy', shares: 0, price: 0, fee: 0, date: today(), note: '',
+  execution_type: 'manual_buy', plan_execution_id: null as number | null,
 })
 const submitting = ref(false)
+const eligibleTradeExecutions = computed(() => executions.value.filter((row: any) =>
+  tradeForm.action === 'buy'
+  && row.code === tradeForm.code
+  && ['pending', 'completed'].includes(row.status)
+  && row.lifecycle_status !== 'not_started'
+  && row.scheduled_date <= tradeForm.date
+  && tradeForm.date <= row.window_end,
+))
+
+watch(
+  () => [tradeForm.code, tradeForm.date, tradeForm.action],
+  () => {
+    const matches = eligibleTradeExecutions.value
+    tradeForm.plan_execution_id = matches.length === 1 ? matches[0].id : null
+    tradeForm.execution_type = tradeForm.plan_execution_id ? 'scheduled_dca' : 'manual_buy'
+  },
+)
+
+function changeTradeExecution(value: number | null) {
+  tradeForm.execution_type = value ? 'scheduled_dca' : 'manual_buy'
+}
 
 function openTrade() {
   Object.assign(tradeForm, {
     code: '', action: 'buy', shares: 0, price: 0, fee: 0, date: today(), note: '',
+    execution_type: 'manual_buy', plan_execution_id: null,
   })
   tradeDlg.value = true
 }
@@ -54,11 +92,50 @@ async function submitTrade() {
   }
   submitting.value = true
   try {
-    const r = await api.createTrade({ ...tradeForm })
+    const r = await api.createTrade({
+      ...tradeForm,
+      execution_type: tradeForm.action === 'sell' ? 'sell' : tradeForm.execution_type,
+      plan_execution_id: tradeForm.action === 'buy' ? tradeForm.plan_execution_id : null,
+    })
     ElMessage.success(
       `已记录：持仓 ${r.position_shares} 份，成本 ${r.avg_cost}，现金 ${money(r.cash_balance)}`,
     )
     tradeDlg.value = false
+    await load()
+  } finally {
+    submitting.value = false
+  }
+}
+
+/* ── 计划关联：只改元数据，不重算交易/现金/持仓 ── */
+const linkDlg = ref(false)
+const selectedTrade = ref<any>(null)
+const linkForm = reactive({ plan_execution_id: null as number | null })
+const pendingExecutions = computed(() => executions.value.filter(
+  (row: any) =>
+    row.code === selectedTrade.value?.code
+    && ['pending', 'completed'].includes(row.status)
+    && row.lifecycle_status !== 'not_started'
+    && row.scheduled_date <= selectedTrade.value?.date
+    && selectedTrade.value?.date <= row.window_end,
+))
+
+function openLink(row: any) {
+  selectedTrade.value = row
+  linkForm.plan_execution_id = row.plan_execution_id ?? null
+  linkDlg.value = true
+}
+
+async function submitLink() {
+  if (!selectedTrade.value) return
+  submitting.value = true
+  try {
+    await api.linkTradePlan(selectedTrade.value.id, {
+      plan_execution_id: linkForm.plan_execution_id,
+      execution_type: linkForm.plan_execution_id ? 'scheduled_dca' : 'manual_buy',
+    })
+    ElMessage.success(linkForm.plan_execution_id ? '已关联计划' : '已取消计划关联')
+    linkDlg.value = false
     await load()
   } finally {
     submitting.value = false
@@ -201,6 +278,15 @@ onMounted(load)
       </div>
     </el-card>
 
+    <!-- 资产曲线属于资产详情，不占用首页的决策首屏 -->
+    <el-card shadow="never" class="mb16">
+      <template #header>
+        <span>资产详情 · 历史曲线</span>
+        <span class="muted">　用于长期复盘，不作为今日操作依据</span>
+      </template>
+      <AssetCurve :snapshots="snapshots" />
+    </el-card>
+
     <!-- 流水 -->
     <el-card shadow="never">
       <el-tabs v-model="tab">
@@ -224,7 +310,30 @@ onMounted(load)
             <el-table-column prop="net_amount" label="实际现金" width="110" align="right">
               <template #default="{ row }">{{ money(row.net_amount, 2) }}</template>
             </el-table-column>
+            <el-table-column label="交易类型" width="110">
+              <template #default="{ row }">
+                <el-tag size="small" effect="plain">
+                  {{ EXECUTION_TYPE_LABEL[row.execution_type] ?? row.execution_type }}
+                </el-tag>
+              </template>
+            </el-table-column>
+            <el-table-column label="所属计划" min-width="190">
+              <template #default="{ row }">
+                <template v-if="row.plan_execution">
+                  {{ row.plan_execution.name }} · {{ row.plan_execution.scheduled_date }}
+                </template>
+                <span v-else class="muted">未关联计划</span>
+              </template>
+            </el-table-column>
             <el-table-column prop="note" label="备注" min-width="120" />
+            <el-table-column label="操作" width="90" fixed="right">
+              <template #default="{ row }">
+                <el-button v-if="row.action === 'buy'" link type="primary"
+                           size="small" @click="openLink(row)">
+                  关联计划
+                </el-button>
+              </template>
+            </el-table-column>
           </el-table>
         </el-tab-pane>
 
@@ -259,6 +368,31 @@ onMounted(load)
       </el-tabs>
     </el-card>
 
+    <el-dialog v-model="linkDlg" title="关联定投计划" width="480px">
+      <el-form label-width="88px">
+        <el-form-item label="交易">
+          <span>{{ selectedTrade?.date }} · {{ selectedTrade?.code }} ·
+            {{ money(selectedTrade?.net_amount, 2) }}</span>
+        </el-form-item>
+        <el-form-item label="所属计划">
+          <el-select v-model="linkForm.plan_execution_id" clearable
+                     placeholder="选择该ETF待执行计划" style="width: 100%">
+            <el-option v-for="row in pendingExecutions" :key="row.id" :value="row.id"
+                       :label="`${row.scheduled_date} ${row.name} · ${row.status === 'completed' ? '已完成' : '待执行'} · 计划 ${money(row.suggested_amount)}`" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div class="disclaimer">
+        这里只修改交易归属，不修改成交金额、现金、持仓和成本。多笔交易可以关联同一次计划。
+      </div>
+      <template #footer>
+        <el-button @click="linkDlg = false">取消</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitLink">
+          保存关联
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- 记一笔 -->
     <el-dialog v-model="tradeDlg" title="记一笔交易（流水模式）" width="480px">
       <el-form :model="tradeForm" label-width="88px">
@@ -289,6 +423,15 @@ onMounted(load)
         <el-form-item label="日期">
           <el-date-picker v-model="tradeForm.date" type="date" value-format="YYYY-MM-DD"
                           style="width: 100%" />
+        </el-form-item>
+        <el-form-item v-if="tradeForm.action === 'buy'" label="所属计划">
+          <el-select v-model="tradeForm.plan_execution_id" clearable
+                     placeholder="不关联则记为自主买入" style="width: 100%"
+                     @change="changeTradeExecution">
+            <el-option v-for="row in eligibleTradeExecutions" :key="row.id" :value="row.id"
+                       :label="`${row.scheduled_date} ${row.name} · ${row.status === 'completed' ? '已完成，可追加关联' : '待执行'} · 建议 ${money(row.suggested_amount)}`" />
+          </el-select>
+          <span class="muted">同标的、同执行窗口只有一个待执行计划时会自动关联。</span>
         </el-form-item>
         <el-form-item label="备注">
           <el-input v-model="tradeForm.note" />
@@ -339,11 +482,13 @@ onMounted(load)
     </el-dialog>
 
     <!-- 出入金 -->
-    <el-dialog v-model="cashDlg" title="出入金" width="420px">
+    <el-dialog v-model="cashDlg" title="出入金" width="520px">
       <el-form :model="cashForm" label-width="72px">
         <el-form-item label="方向">
           <el-radio-group v-model="cashForm.action">
             <el-radio-button value="deposit">入金</el-radio-button>
+            <el-radio-button value="income">收入</el-radio-button>
+            <el-radio-button value="transfer_in">账户转入</el-radio-button>
             <el-radio-button value="withdraw">出金</el-radio-button>
           </el-radio-group>
         </el-form-item>

@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api } from '@/api'
-import AssetCurve from '@/components/AssetCurve.vue'
 import {
-  money, signedMoney, percent, signedPercent, pnlClass, label,
+  money, percent, label,
   ZONE_LABEL, ZONE_TAG, VALUATION_LABEL, VALUATION_TAG,
   CONFIDENCE_LABEL, MARKET_STATE_LABEL, MARKET_STATE_TAG,
   SIGNAL_TYPE_LABEL, SIGNAL_LEVEL_LABEL, signalLevelTag,
@@ -13,14 +12,8 @@ import {
 const loading = ref(true)
 const scanning = ref(false)
 const d = ref<any>(null)
-const snapshots = ref<any[]>([])
-
-const STATUS_DIMS = [
-  { key: 'cash_safety', label: '资金安全' },
-  { key: 'discipline', label: '执行纪律' },
-  { key: 'risk_exposure', label: '风险暴露' },
-  { key: 'allocation_fit', label: '配置合理' },
-]
+const habits = ref<any>(null)
+const executions = ref<any[]>([])
 
 const ACTION_LABEL: Record<string, string> = {
   no_action: '今日不操作', keep_base_dca: '执行基础定投', increase_dca: '执行增强定投',
@@ -48,12 +41,41 @@ function ratioText(value: number | null | undefined) {
   return value == null ? '—' : `${(value * 100).toFixed(1)}%`
 }
 
+const habitTotal = computed(() => habits.value?.total ?? {})
+const executionRate = computed(() => {
+  const total = habitTotal.value.scheduled_count ?? 0
+  return total ? (habitTotal.value.completed_count ?? 0) / total : null
+})
+const consecutiveCycles = computed(() => {
+  const settled = [...executions.value]
+    .filter((row) => row.lifecycle_status !== 'not_started' && row.status !== 'pending')
+    .sort((a, b) => b.scheduled_date.localeCompare(a.scheduled_date))
+  let count = 0
+  for (const row of settled) {
+    if (row.status === 'completed' || row.status === 'waited') count += 1
+    else break
+  }
+  return count
+})
+const currentMonthStatus = computed(() => {
+  const month = d.value?.as_of?.slice(0, 7)
+  const rows = executions.value.filter((row) => row.scheduled_date.startsWith(month ?? ''))
+  if (rows.some((row) => row.status === 'missed')) return '有计划错过'
+  if (rows.some((row) => row.status === 'pending')) return '本期待执行'
+  if (rows.some((row) => row.status === 'completed')) return '按计划执行'
+  if (rows.some((row) => row.status === 'waited')) return '按规则等待'
+  return '本月暂无到期计划'
+})
+
 async function load() {
   loading.value = true
   try {
-    const [dash, snaps] = await Promise.all([api.dashboard(), api.snapshots(180)])
+    const [dash, discipline, planExecutions] = await Promise.all([
+      api.dashboard(), api.discipline('ytd'), api.planExecutions(),
+    ])
     d.value = dash
-    snapshots.value = snaps
+    habits.value = discipline
+    executions.value = planExecutions
   } finally {
     loading.value = false
   }
@@ -71,9 +93,9 @@ async function runScan() {
   }
 }
 
-async function ack(id: number, handled: boolean) {
-  await api.ackSignal(id, handled)
-  ElMessage.success(handled ? '已标记处理' : '已标记查看')
+async function markRead(id: number) {
+  await api.ackSignal(id, false)
+  ElMessage.success('已读')
   await load()
 }
 
@@ -96,41 +118,147 @@ onMounted(load)
     </div>
 
     <template v-if="d">
-      <!-- 资产总览 -->
-      <el-row :gutter="16" class="mb16">
-        <el-col :span="6" class="asset-col">
-          <el-card shadow="never" class="asset-card">
-            <el-statistic title="总资产" :value="d.asset.total_asset" :precision="0" />
-          </el-card>
-        </el-col>
-        <el-col :span="6" class="asset-col">
-          <el-card shadow="never" class="asset-card">
-            <el-statistic title="股票市值" :value="d.asset.stock_value" :precision="0" />
-            <div class="muted">总资产权益占比 {{ percent(d.asset.equity_ratio) }}</div>
-          </el-card>
-        </el-col>
-        <el-col :span="6" class="asset-col">
-          <el-card shadow="never" class="asset-card">
-            <el-statistic title="现金" :value="d.asset.cash" :precision="0" />
-            <div class="muted">{{ d.cash.emoji }} {{ d.cash.label }}</div>
-          </el-card>
-        </el-col>
-        <el-col :span="6" class="asset-col">
-          <el-card shadow="never" class="asset-card">
+      <!-- 首屏：5 秒内回答资产、现金、计划和是否需要调整 -->
+      <el-card shadow="never" class="mb16 investment-summary">
+        <template #header>
+          <div class="summary-header">
+            <div>
+              <b>投资状态</b>
+              <span class="muted">　先看长期计划是否稳健，再看市场细节</span>
+            </div>
+            <el-tag :type="d.investment_status.action_level" effect="light">
+              {{ d.investment_status.current_action }}
+            </el-tag>
+          </div>
+        </template>
+        <el-row :gutter="16">
+          <el-col :xs="12" :sm="8" :lg="4">
+            <div class="summary-item">
+              <span class="muted">总资产</span>
+              <b class="summary-value">{{ money(d.asset.total_asset) }}</b>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :lg="4">
+            <div class="summary-item">
+              <span class="muted">股票市值</span>
+              <b class="summary-value">{{ money(d.asset.stock_value) }}</b>
+              <small class="muted">占总资产 {{ percent(d.asset.equity_ratio) }}</small>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :lg="4">
+            <div class="summary-item">
+              <span class="muted">现金</span>
+              <b class="summary-value">{{ money(d.asset.cash) }}</b>
+              <small class="muted">{{ percent(d.asset.cash_ratio) }} · {{ d.investment_status.cash_label }}</small>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :lg="4">
+            <div class="summary-item">
+              <span class="muted">当前投资阶段</span>
+              <b class="summary-value">{{ d.investment_status.stage }}</b>
+              <small class="muted">{{ d.investment_status.plan_sustainability }}</small>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :lg="4">
+            <div class="summary-item">
+              <span class="muted">最近一次计划执行</span>
+              <template v-if="d.investment_status.latest_execution">
+                <b>{{ d.investment_status.latest_execution.name }}</b>
+                <small class="muted">
+                  {{ d.investment_status.latest_execution.date }} ·
+                  {{ d.investment_status.latest_execution.status_label }}
+                </small>
+              </template>
+              <b v-else class="summary-value">暂无记录</b>
+            </div>
+          </el-col>
+          <el-col :xs="12" :sm="8" :lg="4">
+            <div class="summary-item action-item">
+              <span class="muted">当前建议动作</span>
+              <b>{{ d.investment_status.current_action }}</b>
+              <small class="muted">不预测涨跌，不自动执行交易</small>
+            </div>
+          </el-col>
+        </el-row>
+      </el-card>
+
+      <el-card v-if="d.funding_status" shadow="never" class="mb16 funding-card">
+        <template #header>
+          <div class="summary-header">
+            <div>
+              <b>资金状态</b>
+              <span class="muted">　现金能力决定建议上限，不评价现金越少越好</span>
+            </div>
+            <el-tag :type="d.funding_status.capacity_status === 'healthy' ? 'success'
+              : d.funding_status.capacity_status === 'attention' ? 'warning' : 'danger'">
+              {{ d.funding_status.label }}
+            </el-tag>
+          </div>
+        </template>
+        <el-row :gutter="16">
+          <el-col :span="4"><div class="funding-item">
+            <span class="muted">当前现金</span><b>{{ money(d.funding_status.cash) }}</b>
+          </div></el-col>
+          <el-col :span="4"><div class="funding-item">
+            <span class="muted">安全垫</span><b>{{ money(d.funding_status.min_cash) }}</b>
+          </div></el-col>
+          <el-col :span="4"><div class="funding-item">
+            <span class="muted">可投入</span><b>{{ money(d.funding_status.available_cash) }}</b>
+          </div></el-col>
+          <el-col :span="4"><div class="funding-item">
+            <span class="muted">未来计划覆盖</span>
+            <b>{{ d.funding_status.coverage_month != null
+              ? `${d.funding_status.coverage_month} 个月` : '—' }}</b>
+          </div></el-col>
+          <el-col :span="4"><div class="funding-item">
+            <span class="muted">本月建议投入</span><b>{{ money(d.funding_status.monthly_suggested) }}</b>
+          </div></el-col>
+          <el-col :span="4"><div class="funding-item">
+            <span class="muted">本月实际执行</span><b>{{ money(d.funding_status.monthly_actual) }}</b>
+          </div></el-col>
+        </el-row>
+      </el-card>
+
+      <!-- 投资习惯：先看长期执行，再看当日行情 -->
+      <el-card shadow="never" class="mb16 habit-card">
+        <template #header>
+          <div>
+            <b>投资习惯</b>
+            <span class="muted">　关注长期执行事实，不按点击次数或交易笔数评分</span>
+          </div>
+        </template>
+        <el-row :gutter="16">
+          <el-col :span="6">
+            <el-statistic title="定投执行"
+                          :value="habitTotal.completed_count ?? 0"
+                          :suffix="` / ${habitTotal.scheduled_count ?? 0}`" />
+            <div class="muted">{{ executionRate == null ? '待形成记录' : percent(executionRate) }}</div>
+          </el-col>
+          <el-col :span="6">
+            <el-statistic title="资金投入" :value="habitTotal.actual_amount ?? 0" :precision="0" />
+            <div class="muted">
+              计划 {{ money(habitTotal.planned_amount ?? 0) }} ·
+              {{ percent(habitTotal.amount_completion_rate) }}
+            </div>
+          </el-col>
+          <el-col :span="6">
+            <el-statistic title="连续投资" :value="consecutiveCycles" suffix=" 个周期" />
+            <div class="muted">规则等待不会中断连续记录</div>
+          </el-col>
+          <el-col :span="6">
             <div class="el-statistic">
-              <div class="el-statistic__head">浮动盈亏</div>
+              <div class="el-statistic__head">本月状态</div>
               <div class="el-statistic__content">
-                <span class="el-statistic__number" :class="pnlClass(d.asset.total_profit_loss)">
-                  {{ signedMoney(d.asset.total_profit_loss) }}
-                </span>
+                <span class="el-statistic__number habit-status">{{ currentMonthStatus }}</span>
               </div>
             </div>
-            <div class="muted" :class="pnlClass(d.asset.total_profit_rate)">
-              {{ signedPercent(d.asset.total_profit_rate) }}
+            <div class="muted">
+              待执行 {{ habitTotal.pending ?? 0 }} · 错过 {{ habitTotal.missed ?? 0 }}
+              · 统计从首次执行开始
             </div>
-          </el-card>
-        </el-col>
-      </el-row>
+          </el-col>
+        </el-row>
+      </el-card>
 
       <!-- 现金流计划 -->
       <el-alert
@@ -276,33 +404,8 @@ onMounted(load)
       </el-card>
 
       <el-row :gutter="16" class="mb16">
-        <!-- 投资状态四维 -->
-        <el-col :span="8">
-          <el-card shadow="never" style="height: 100%">
-            <template #header>
-              <span>投资状态</span>
-              <span class="muted">　四个维度独立展示，不做总分</span>
-            </template>
-            <div v-for="dim in STATUS_DIMS" :key="dim.key"
-                 style="display: flex; align-items: center; margin-bottom: 10px">
-              <span style="width: 76px">{{ dim.label }}</span>
-              <el-rate :model-value="d.investment_status[dim.key]" disabled size="small" />
-            </div>
-            <el-divider style="margin: 12px 0" />
-            <div class="disclaimer">
-              {{ d.wealth_glance.disclaimer }}<br />
-              按当前节奏 10 年后约 <b>{{ money(d.wealth_glance.ten_year) }}</b>
-              <template v-if="d.wealth_glance.next_milestone">
-                ，下一里程碑
-                {{ d.wealth_glance.next_milestone.target / 10000 }}万 预计
-                {{ d.wealth_glance.next_milestone.year }} 年
-              </template>
-            </div>
-          </el-card>
-        </el-col>
-
         <!-- 今日定投计划 -->
-        <el-col :span="16">
+        <el-col :span="24">
           <el-card shadow="never" style="height: 100%">
             <template #header>
               <span>今日定投计划</span>
@@ -324,7 +427,8 @@ onMounted(load)
               </el-table-column>
               <el-table-column label="状态" width="100">
                 <template #default="{ row }">
-                  <el-tag :type="row.status === '待执行' ? 'success' : 'warning'" size="small">
+                  <el-tag :type="row.status === '已执行' ? 'success'
+                    : row.status === '待执行' ? 'warning' : 'info'" size="small">
                     {{ row.status }}
                   </el-tag>
                 </template>
@@ -374,17 +478,11 @@ onMounted(load)
         </el-row>
       </el-card>
 
-      <!-- 资产曲线 -->
-      <el-card shadow="never" class="mb16">
-        <template #header>资产曲线与最大回撤</template>
-        <AssetCurve :snapshots="snapshots" />
-      </el-card>
-
       <!-- 最近信号 -->
       <el-card shadow="never">
         <template #header>
           <span>最近信号</span>
-          <span class="muted">　标记"已处理"后，复盘时才知道这条提醒有没有落实</span>
+          <span class="muted">　市场事实仅供查看，不是每天必须处理的任务</span>
         </template>
         <el-table :data="d.signals" size="small" empty-text="暂无信号">
           <el-table-column prop="ts" label="时间" width="160" />
@@ -403,18 +501,12 @@ onMounted(load)
             <template #default="{ row }">{{ row.signal_value ?? '—' }}</template>
           </el-table-column>
           <el-table-column prop="reason" label="原因" min-width="300" />
-          <el-table-column label="确认" width="150">
+          <el-table-column label="阅读" width="100">
             <template #default="{ row }">
-              <el-tag v-if="row.handled_at" type="success" size="small">已处理</el-tag>
-              <template v-else>
-                <el-button link size="small" @click="ack(row.id, false)"
-                           :disabled="!!row.viewed_at">
-                  {{ row.viewed_at ? '已查看' : '标记查看' }}
-                </el-button>
-                <el-button link type="primary" size="small" @click="ack(row.id, true)">
-                  标记处理
-                </el-button>
-              </template>
+              <el-tag v-if="row.viewed_at || row.handled_at" type="info" size="small">已读</el-tag>
+              <el-button v-else link type="primary" size="small" @click="markRead(row.id)">
+                标记已读
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -430,6 +522,54 @@ onMounted(load)
 
 .asset-card {
   width: 100%;
+}
+
+.investment-summary {
+  border-color: var(--el-color-primary-light-7);
+}
+
+.funding-card {
+  border-color: var(--el-color-success-light-7);
+}
+
+.funding-item {
+  min-height: 54px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.summary-item {
+  min-height: 92px;
+  padding: 4px 12px;
+  border-right: 1px solid var(--el-border-color-lighter);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.summary-value {
+  font-size: 23px;
+  line-height: 1.2;
+}
+
+.action-item {
+  border-right: 0;
+}
+
+.habit-card {
+  border-color: #d9ecff;
+}
+
+.habit-status {
+  font-size: 24px;
 }
 
 .guide-header,
