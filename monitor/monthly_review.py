@@ -78,8 +78,14 @@ def build_monthly_review(year: int, month: int) -> dict:
     # ── 纪律 ──
     discipline = disc.compute_discipline(period="custom", start=start, end=data_end)
     cash_flow = _cash_flow(db, start, data_end)
-    investment_capacity = _investment_capacity(db)
     recommendation_feedback = _recommendation_feedback(db, start, data_end)
+    from monitor import funding_capacity
+    funding_status = funding_capacity.build_funding_status(
+        period=f"{year}-{month:02d}",
+        as_of=_date.fromisoformat(data_end),
+        history_months=12,
+    )
+    investment_capacity = _legacy_investment_capacity(funding_status)
 
     return {
         "year": year, "month": month, "start": start, "end": end,
@@ -91,8 +97,12 @@ def build_monthly_review(year: int, month: int) -> dict:
         "trades": trades, "attribution": attribution,
         "best": best, "worst": worst, "discipline": discipline,
         "cash_flow": cash_flow,
+        "funding_status": funding_status,
         "investment_capacity": investment_capacity,
         "recommendation_feedback": recommendation_feedback,
+        "investment_budget": funding_status["monthly_budget"],
+        "investment_capacity_trend": (
+            funding_status["historical_reference"]["trend"]),
     }
 
 
@@ -250,20 +260,27 @@ def _cash_flow(db, start: str, end: str) -> dict:
 
 
 def _investment_capacity(db, horizon_months: int = 6) -> dict:
-    """复用统一资金能力口径；horizon_months 参数仅保留调用兼容。"""
-    from monitor.strategy import cash_defense
+    """旧调用兼容；资金口径由 funding_capacity 统一生成。"""
+    from monitor import funding_capacity
 
-    capacity = cash_defense.evaluate_funding_capacity()
+    status = funding_capacity.build_funding_status()
+    return _legacy_investment_capacity(status)
+
+
+def _legacy_investment_capacity(status: dict) -> dict:
+    """将统一结构映射为旧月报字段，不重新计算任何资金指标。"""
+    reserve = status["cash_reserve"]
+    demand = status["plan_demand"]
     return {
-        "cash": capacity["current_cash"],
-        "min_cash": capacity["min_cash"],
-        "available_cash": capacity["available_cash"],
-        "future_plan": capacity["future_plan"],
-        "horizon_months": capacity["horizon_months"],
-        "monthly_average_plan": capacity["monthly_average_plan"],
-        "coverage_month": capacity["coverage_month"],
-        "status": capacity["capacity_status"],
-        "label": capacity["label"],
+        "cash": reserve["current_cash"],
+        "min_cash": reserve["min_cash"],
+        "available_cash": reserve["available_cash"],
+        "future_plan": demand["monthly_amount"],
+        "horizon_months": reserve["horizon_months"],
+        "monthly_average_plan": demand["monthly_amount"],
+        "coverage_month": reserve["static_coverage_months"],
+        "status": reserve["cash_reserve_status"],
+        "label": reserve["label"],
     }
 
 
@@ -363,6 +380,8 @@ def format_monthly_review(r: dict) -> str:
     L.append("")
 
     cash_flow = r.get("cash_flow") or {}
+    funding = r.get("funding_status") or {}
+    reserve = funding.get("cash_reserve") or {}
     capacity = r.get("investment_capacity") or {}
     L.append("资金流：")
     L.append(
@@ -374,10 +393,13 @@ def format_monthly_review(r: dict) -> str:
         f"  现金变化 {cash_flow.get('change', 0):+,.2f}，"
         f"期末现金 {_fmt(cash_flow.get('end_cash'))}"
     )
-    if capacity.get("coverage_month") is not None:
+    coverage = reserve.get(
+        "static_coverage_months", capacity.get("coverage_month"))
+    if coverage is not None:
         L.append(
-            f"  未来计划覆盖约 {capacity['coverage_month']:g} 个月"
-            f"（{capacity.get('label', '—')}）"
+            f"  静态现金覆盖约 {coverage:g} 个月"
+            f"（{reserve.get('label', capacity.get('label', '—'))}，"
+            "按已确认预算计算，未计未来收入）"
         )
     L.append("")
 

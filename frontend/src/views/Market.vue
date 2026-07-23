@@ -569,6 +569,53 @@ onMounted(async () => {
 
           <el-card shadow="never" class="mb16" v-loading="reviewLoading">
             <template #header>
+              <span>投资预算复盘</span>
+              <span class="muted">　预算是本月投入边界，不是纪律评分</span>
+            </template>
+            <template v-if="review.investment_budget">
+              <el-row :gutter="16">
+                <el-col :span="6"><div class="cash-flow-item">
+                  <span class="muted">投资预算</span>
+                  <b class="cash-flow-value">{{ money(review.investment_budget.planned_amount) }}</b>
+                </div></el-col>
+                <el-col :span="6"><div class="cash-flow-item">
+                  <span class="muted">实际投入</span>
+                  <b class="cash-flow-value">{{ money(review.investment_budget.actual_amount) }}</b>
+                  <small class="muted">
+                    完成 {{ review.investment_budget.completion_rate != null
+                      ? percent(review.investment_budget.completion_rate) : '—' }}
+                  </small>
+                </div></el-col>
+                <el-col :span="6"><div class="cash-flow-item">
+                  <span class="muted">基础定投</span>
+                  <b class="cash-flow-value">{{ money(review.investment_budget.base_actual_amount) }}</b>
+                </div></el-col>
+                <el-col :span="6"><div class="cash-flow-item">
+                  <span class="muted">规则增强</span>
+                  <b class="cash-flow-value">{{ money(review.investment_budget.enhanced_actual_amount) }}</b>
+                  <small class="muted">预算剩余 {{ money(review.investment_budget.remaining_amount) }}</small>
+                </div></el-col>
+              </el-row>
+            </template>
+            <el-empty v-else description="该月尚未配置投资预算" :image-size="56" />
+            <el-divider content-position="left">过去12个月实际投入能力</el-divider>
+            <el-table :data="review.investment_capacity_trend ?? []" size="small"
+                      max-height="260" empty-text="暂无历史投入记录">
+              <el-table-column prop="period" label="月份" width="110" />
+              <el-table-column label="计划类投入" align="right">
+                <template #default="{ row }">{{ money(row.actual_investment) }}</template>
+              </el-table-column>
+              <el-table-column label="外部资金流入" align="right">
+                <template #default="{ row }">{{ money(row.external_inflow) }}</template>
+              </el-table-column>
+              <el-table-column label="其他支出" align="right">
+                <template #default="{ row }">{{ money(row.other_outflow) }}</template>
+              </el-table-column>
+            </el-table>
+          </el-card>
+
+          <el-card shadow="never" class="mb16" v-loading="reviewLoading">
+            <template #header>
               <span>投资建议反馈</span>
               <span class="muted">　建议与执行只做事实对照，不评分</span>
             </template>

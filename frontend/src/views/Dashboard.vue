@@ -37,6 +37,18 @@ const PREMIUM_STATUS_LABEL: Record<string, string> = {
   discount: '场内折价', premium_data_invalid: '数据异常',
 }
 
+const PLAN_FUNDING_LABEL: Record<string, string> = {
+  unconfigured: '预算未配置', no_active_plan: '暂无 Active 计划',
+  scaled: '按预算调整', fully_funded: '计划需求已满足', surplus: '预算有结余',
+}
+
+function fundingTag(status?: string) {
+  if (status === 'healthy' || status === 'fully_funded' || status === 'surplus') return 'success'
+  if (status === 'attention' || status === 'scaled') return 'warning'
+  if (status === 'tight' || status === 'protected' || status === 'overspent') return 'danger'
+  return 'info'
+}
+
 function ratioText(value: number | null | undefined) {
   return value == null ? '—' : `${(value * 100).toFixed(1)}%`
 }
@@ -149,14 +161,18 @@ onMounted(load)
             <div class="summary-item">
               <span class="muted">现金</span>
               <b class="summary-value">{{ money(d.asset.cash) }}</b>
-              <small class="muted">{{ percent(d.asset.cash_ratio) }} · {{ d.investment_status.cash_label }}</small>
+              <small class="muted">现金占比 {{ percent(d.asset.cash_ratio) }}</small>
             </div>
           </el-col>
           <el-col :xs="12" :sm="8" :lg="4">
             <div class="summary-item">
               <span class="muted">当前投资阶段</span>
               <b class="summary-value">{{ d.investment_status.stage }}</b>
-              <small class="muted">{{ d.investment_status.plan_sustainability }}</small>
+              <small class="muted">
+                {{ d.funding_status?.cash_reserve?.static_coverage_months != null
+                  ? `现金覆盖约${d.funding_status.cash_reserve.static_coverage_months}个月`
+                  : '尚未配置有效月度预算' }}
+              </small>
             </div>
           </el-col>
           <el-col :xs="12" :sm="8" :lg="4">
@@ -187,36 +203,167 @@ onMounted(load)
           <div class="summary-header">
             <div>
               <b>资金状态</b>
-              <span class="muted">　现金能力决定建议上限，不评价现金越少越好</span>
+              <span class="muted">　现金储备、月度预算和计划需求分别展示</span>
             </div>
-            <el-tag :type="d.funding_status.capacity_status === 'healthy' ? 'success'
-              : d.funding_status.capacity_status === 'attention' ? 'warning' : 'danger'">
-              {{ d.funding_status.label }}
+            <el-tag :type="fundingTag(d.funding_status.cash_reserve.cash_reserve_status)">
+              {{ d.funding_status.cash_reserve.label }}
             </el-tag>
           </div>
         </template>
-        <el-row :gutter="16">
-          <el-col :span="4"><div class="funding-item">
-            <span class="muted">当前现金</span><b>{{ money(d.funding_status.cash) }}</b>
-          </div></el-col>
-          <el-col :span="4"><div class="funding-item">
-            <span class="muted">安全垫</span><b>{{ money(d.funding_status.min_cash) }}</b>
-          </div></el-col>
-          <el-col :span="4"><div class="funding-item">
-            <span class="muted">可投入</span><b>{{ money(d.funding_status.available_cash) }}</b>
-          </div></el-col>
-          <el-col :span="4"><div class="funding-item">
-            <span class="muted">未来计划覆盖</span>
-            <b>{{ d.funding_status.coverage_month != null
-              ? `${d.funding_status.coverage_month} 个月` : '—' }}</b>
-          </div></el-col>
-          <el-col :span="4"><div class="funding-item">
-            <span class="muted">本月建议投入</span><b>{{ money(d.funding_status.monthly_suggested) }}</b>
-          </div></el-col>
-          <el-col :span="4"><div class="funding-item">
-            <span class="muted">本月实际执行</span><b>{{ money(d.funding_status.monthly_actual) }}</b>
-          </div></el-col>
-        </el-row>
+        <div class="funding-section">
+          <div class="funding-section-title">现金储备</div>
+          <div class="funding-metrics">
+            <div class="funding-item">
+              <span class="muted">当前现金</span>
+              <b>{{ money(d.funding_status.cash_reserve.current_cash) }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">安全垫</span>
+              <b>{{ money(d.funding_status.cash_reserve.min_cash) }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">可投资现金</span>
+              <b>{{ money(d.funding_status.cash_reserve.available_cash) }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">月度预算</span>
+              <b>{{ d.funding_status.monthly_budget.configured
+                ? `${money(d.funding_status.monthly_budget.planned_amount)} / 月`
+                : '未配置' }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">静态覆盖</span>
+              <b>{{ d.funding_status.cash_reserve.static_coverage_months != null
+                ? `${d.funding_status.cash_reserve.static_coverage_months} 个月` : '—' }}</b>
+            </div>
+          </div>
+          <div class="funding-note muted">
+            <template v-if="d.funding_status.cash_reserve.static_coverage_months != null">
+              按当前月度预算计算，假设未来无新增入金，可支持约
+              {{ d.funding_status.cash_reserve.static_coverage_months }}个月。
+              该指标仅衡量当前现金储备。
+            </template>
+            <template v-else>
+              配置有效月度预算后，可计算当前现金储备的静态覆盖周期。
+            </template>
+          </div>
+        </div>
+
+        <div class="funding-section monthly-plan-section">
+          <div class="funding-section-title">
+            本月投资计划
+            <el-tag size="small"
+                    :type="fundingTag(d.funding_status.plan_demand.plan_funding_status)">
+              {{ label(PLAN_FUNDING_LABEL, d.funding_status.plan_demand.plan_funding_status) }}
+            </el-tag>
+          </div>
+          <div class="plan-metrics">
+            <div class="funding-item">
+              <span class="muted">本月预算</span>
+              <b>{{ d.funding_status.monthly_budget.configured
+                ? money(d.funding_status.monthly_budget.planned_amount) : '未配置' }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">计划理论需求</span>
+              <b>{{ money(d.funding_status.plan_demand.monthly_amount) }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">预算满足比例</span>
+              <b>{{ ratioText(d.funding_status.plan_demand.funding_ratio) }}</b>
+            </div>
+            <div class="funding-item">
+              <span class="muted">执行状态</span>
+              <b>{{ label(PLAN_FUNDING_LABEL, d.funding_status.plan_demand.plan_funding_status) }}</b>
+            </div>
+          </div>
+          <div v-if="d.funding_status.plan_demand.plan_funding_status === 'scaled'"
+               class="funding-note muted">
+            当前预算低于全部计划需求，系统会按比例调整建议。
+          </div>
+        </div>
+
+        <el-collapse class="funding-analysis">
+          <el-collapse-item name="funding-analysis">
+            <template #title>
+              <div class="analysis-title">
+                <b>资金分析</b>
+                <span class="muted">展开查看现金压力测试、投入路径模拟和历史投入参考</span>
+              </div>
+            </template>
+            <div class="analysis-item">
+              <b>当前资产配置</b>
+              <span class="muted">
+                现金 {{ percent(d.asset.cash_ratio) }} ·
+                投资资产 {{ percent(d.asset.equity_ratio) }}
+              </span>
+            </div>
+            <div v-if="d.funding_status.cash_reserve.asset_allocation_projection"
+                 class="cash-projection">
+              <div class="funding-section-title">资金路径模拟</div>
+              <div class="simulation-grid">
+                <div class="simulation-card">
+                  <b>当前现金模拟</b>
+                  <small class="muted">无新增资金，仅消耗当前现金</small>
+                  <p class="simulation-assumption">
+                    {{ d.funding_status.cash_reserve.asset_allocation_projection.cash_only_simulation.assumption }}
+                  </p>
+                  <div class="simulation-row">
+                    <span class="muted">覆盖周期</span>
+                    <b>{{ d.funding_status.cash_reserve.asset_allocation_projection.cash_only_simulation.months }}个月</b>
+                  </div>
+                  <div class="simulation-row">
+                    <span class="muted">现金</span>
+                    <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.cash_only_simulation.cash_after_period) }}</b>
+                  </div>
+                  <div class="simulation-row">
+                    <span class="muted">投资资产</span>
+                    <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.cash_only_simulation.investment_after_period) }}</b>
+                  </div>
+                  <div class="simulation-total muted">
+                    总资产 {{ money(d.funding_status.cash_reserve.asset_allocation_projection.cash_only_simulation.total_assets) }}
+                  </div>
+                </div>
+                <div class="simulation-card">
+                  <b>持续投入模拟</b>
+                  <small class="muted">保持当前投入节奏，不考虑市场收益</small>
+                  <p class="simulation-assumption">
+                    {{ d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.assumption }}
+                  </p>
+                  <div class="simulation-row">
+                    <span class="muted">持续投入</span>
+                    <b>{{ d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.months }}个月</b>
+                  </div>
+                  <div class="simulation-row">
+                    <span class="muted">新增投资</span>
+                    <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.additional_investment) }}</b>
+                  </div>
+                  <div class="simulation-row">
+                    <span class="muted">现金</span>
+                    <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.cash_after_period) }}</b>
+                  </div>
+                  <div class="simulation-row">
+                    <span class="muted">投资资产</span>
+                    <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.investment_after_period) }}</b>
+                  </div>
+                  <div class="simulation-total muted">
+                    总资产 {{ money(d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.total_assets) }}
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="analysis-item">
+              <b>历史投入参考</b>
+              <span class="muted">
+                近 {{ d.funding_status.historical_reference.months }} 个月平均实际计划投入
+                {{ money(d.funding_status.historical_reference.average_actual_investment) }}
+              </span>
+            </div>
+            <div class="analysis-item">
+              <b>未来资金规划</b>
+              <span class="muted">后续扩展</span>
+            </div>
+          </el-collapse-item>
+        </el-collapse>
       </el-card>
 
       <!-- 投资习惯：先看长期执行，再看当日行情 -->
@@ -259,24 +406,6 @@ onMounted(load)
           </el-col>
         </el-row>
       </el-card>
-
-      <!-- 现金流计划 -->
-      <el-alert
-        v-if="d.cash_plan?.status && d.cash_plan.status !== 'unconfigured'"
-        class="mb16"
-        :closable="false"
-        :type="d.cash_plan.status === 'sufficient' ? 'success'
-          : d.cash_plan.status === 'tight' ? 'warning' : 'error'"
-        :title="`现金流计划：${d.cash_plan.label}`"
-        :description="d.cash_plan.action"
-        show-icon
-      />
-      <el-alert
-        v-else
-        class="mb16" type="info" :closable="false" show-icon
-        title="尚未配置现金流计划"
-        description="设置安全垫下限 / 月度投入 / 前瞻月数后，可提前知道按当前节奏投下去安全垫还能撑多久。"
-      />
 
       <!-- 今日投资指南：统一解释“为什么是这个动作” -->
       <el-card v-if="d.investment_guide" shadow="never" class="mb16 guide-card">
@@ -537,6 +666,136 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.funding-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.plan-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.funding-section + .funding-section {
+  margin-top: 16px;
+}
+
+.funding-section-title {
+  margin-bottom: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.funding-note {
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.monthly-plan-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.funding-analysis {
+  margin-top: 18px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.analysis-item {
+  padding: 12px 2px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.analysis-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.analysis-title .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.cash-projection {
+  margin-bottom: 14px;
+  padding: 14px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+}
+
+.cash-projection .funding-section-title {
+  margin-bottom: 4px;
+}
+
+.simulation-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.simulation-card {
+  padding: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-bg-color);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.simulation-assumption {
+  min-height: 36px;
+  margin: 2px 0 6px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.simulation-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.simulation-total {
+  margin-top: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  font-size: 12px;
+}
+
+@media (max-width: 767px) {
+  .funding-metrics,
+  .plan-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .simulation-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1199px) {
+  .funding-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 .summary-header {

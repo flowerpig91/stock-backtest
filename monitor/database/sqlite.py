@@ -143,6 +143,18 @@ CREATE TABLE IF NOT EXISTS investment_plan (
     start_date    TEXT                      -- 计划生效起始日，纪律统计分母从这天起算
 );
 
+-- 月度投资预算：用户确认本周期准备投入多少，与单只 ETF 计划分离
+CREATE TABLE IF NOT EXISTS investment_budget (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    period         TEXT NOT NULL UNIQUE,
+    planned_amount REAL NOT NULL DEFAULT 0,
+    actual_amount  REAL NOT NULL DEFAULT 0,
+    status         TEXT NOT NULL DEFAULT 'active',
+    note           TEXT DEFAULT '',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT
+);
+
 -- 计划执行实例：一次计划周期对应一行，多笔交易可关联到同一个实例
 CREATE TABLE IF NOT EXISTS plan_execution (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -163,6 +175,7 @@ CREATE TABLE IF NOT EXISTS plan_execution (
     rule_suggested_amount   REAL,
     advice_reason           TEXT,
     advice_generated_at     TEXT,
+    budget_id        INTEGER,
     execution_note   TEXT DEFAULT '',
     created_at       TEXT NOT NULL,
     updated_at       TEXT,
@@ -353,6 +366,7 @@ _ADDED_COLUMNS = [
     ("plan_execution", "rule_suggested_amount", "REAL"),
     ("plan_execution", "advice_reason", "TEXT"),
     ("plan_execution", "advice_generated_at", "TEXT"),
+    ("plan_execution", "budget_id", "INTEGER"),
     ("premium_history", "data_status", "TEXT DEFAULT 'ok'"),
     ("premium_history", "created_at", "TEXT"),
     ("premium_history", "updated_at", "TEXT"),

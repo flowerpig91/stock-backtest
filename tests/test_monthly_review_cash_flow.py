@@ -65,7 +65,7 @@ class MonthlyReviewCashFlowTests(unittest.TestCase):
 
         self.assertEqual(result["sources"][0]["name"], "其他入金")
 
-    def test_capacity_uses_active_future_plan_and_current_cash(self) -> None:
+    def test_capacity_does_not_use_active_plan_as_coverage_fallback(self) -> None:
         position_service.deposit(120_000, date="2026-07-01")
         with sqlite.get_conn() as conn:
             conn.execute(
@@ -85,14 +85,9 @@ class MonthlyReviewCashFlowTests(unittest.TestCase):
 
         self.assertEqual(result["cash"], 120_000)
         self.assertGreater(result["future_plan"], 0)
-        self.assertEqual(
-            result["monthly_average_plan"],
-            round(result["future_plan"] / 6, 2),
-        )
-        self.assertEqual(
-            result["coverage_month"],
-            round(result["cash"] / result["monthly_average_plan"], 1),
-        )
+        self.assertEqual(result["monthly_average_plan"], result["future_plan"])
+        self.assertIsNone(result["coverage_month"])
+        self.assertEqual(result["status"], "unconfigured")
 
 
 if __name__ == "__main__":

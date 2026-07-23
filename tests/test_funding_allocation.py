@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from monitor import monthly_review
+from monitor import investment_budget, monthly_review
 from monitor import plan_execution_service as execution_service
 from monitor.database import sqlite
 from monitor.portfolio import position_service
@@ -248,17 +248,11 @@ class FundingAllocationTests(unittest.TestCase):
         execution_service.refresh_execution_status(
             execution["id"], as_of="2026-07-23")
 
-        status = _funding_status({
-            "current_cash": 6500,
-            "min_cash": 0,
-            "available_cash": 6500,
-            "coverage_month": 1,
-            "capacity_status": "attention",
-            "label": "需要关注",
-        })
+        investment_budget.set_budget("2026-07", 3500)
+        status = _funding_status(
+            period="2026-07", as_of=date(2026, 7, 23))
 
-        self.assertEqual(status["monthly_suggested"], 0)
-        self.assertEqual(status["monthly_actual"], 3500)
+        self.assertEqual(status["monthly_budget"]["actual_amount"], 3500)
 
     def test_today_plan_uses_real_execution_status(self) -> None:
         with sqlite.get_conn() as conn:

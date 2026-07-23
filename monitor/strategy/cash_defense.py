@@ -124,33 +124,54 @@ def evaluate_funding_capacity(
     start = as_of or date.today()
     end = _add_months(start, months) - timedelta(days=1)
 
-    future_plan = 0.0
-    for investment_plan in db.get_investment_plans():
-        if investment_plan.get("status") != "active":
-            continue
-        amount = float(investment_plan.get("normal_amount") or 0.0)
-        if amount <= 0:
-            continue
-        count = len(execution_service.scheduled_dates(investment_plan, start, end))
-        future_plan += amount * count
-
-    future_plan = round(future_plan, 2)
-    monthly_average = round(future_plan / months, 2)
-    coverage = round(cash / monthly_average, 1) if monthly_average > 0 else None
     available = round(max(0.0, cash - min_cash), 2)
-    remaining = round(cash - future_plan, 2)
+    # 用户确认的月度预算代表真实投入节奏；active 计划金额只是各 ETF 的理论需求。
+    # 已配置预算时如果仍按理论需求计算，会一边按预算缩减建议，一边误报现金不足。
+    from monitor import investment_budget as budget_service
+    budget = budget_service.get_budget(start.strftime("%Y-%m"))
+    if budget and budget.get("status") == "active" \
+            and float(budget.get("planned_amount") or 0.0) > 0:
+        monthly_average = round(float(budget["planned_amount"]), 2)
+        future_plan = round(monthly_average * months, 2)
+        plan_source = "investment_budget"
+    else:
+        future_plan = 0.0
+        for investment_plan in db.get_investment_plans():
+            if investment_plan.get("status") != "active":
+                continue
+            amount = float(investment_plan.get("normal_amount") or 0.0)
+            if amount <= 0:
+                continue
+            count = len(execution_service.scheduled_dates(
+                investment_plan, start, end))
+            future_plan += amount * count
+        future_plan = round(future_plan, 2)
+        monthly_average = round(future_plan / months, 2)
+        plan_source = "active_plan"
+
+    # 安全垫不可用于未来投资，因此覆盖期只使用可投资现金。
+    coverage = (
+        round(available / monthly_average, 1)
+        if monthly_average > 0 else None
+    )
+    remaining = round(available - future_plan, 2)
     if coverage is None:
         capacity_status, label = "unconfigured", "暂无未来投入计划"
-    elif coverage >= 12:
-        capacity_status, label = "healthy", "资金充足"
-    elif coverage >= 6:
-        capacity_status, label = "attention", "需要关注"
+    elif available <= 0:
+        capacity_status, label = "insufficient", "已触及现金安全垫"
+    elif coverage >= months:
+        capacity_status, label = "healthy", "当前投入节奏可持续"
+    elif coverage >= max(1.0, months / 2):
+        capacity_status, label = "attention", "资金覆盖需关注"
     else:
-        capacity_status, label = "insufficient", "未来计划可能不足"
+        capacity_status, label = "insufficient", "可投资资金偏紧"
 
+    source_label = "已确认预算" if plan_source == "investment_budget" else "active 计划"
     action = (
-        f"当前可投资 {available:,.0f}，按 active 计划约可覆盖 "
+        f"当前可投资 {available:,.0f}，按{source_label}每月"
+        f" {monthly_average:,.0f} 约可覆盖 "
         + (f"{coverage:g} 个月" if coverage is not None else "—")
+        + "（未计未来入金）"
     )
     return {
         "current_cash": round(cash, 2),
@@ -159,6 +180,7 @@ def evaluate_funding_capacity(
         "horizon_months": months,
         "future_plan": future_plan,
         "monthly_average_plan": monthly_average,
+        "plan_source": plan_source,
         "coverage_month": coverage,
         "capacity_status": capacity_status,
         "label": label,

@@ -28,8 +28,8 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from web import deps  # noqa: E402
 from web.routers import (  # noqa: E402
-    allocation, dashboard, discipline, plans, positions,
-    premium, review, signals, strategy, watchlist, wealth,
+    allocation, budgets, dashboard, discipline, plans, positions,
+    premium, review, signals, strategy, watchlist, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
 
@@ -112,8 +112,9 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ETF Keep", version="1.5", lifespan=lifespan,
               description="个人 ETF 定投驾驶舱：不做交易执行，只做展示/记录/建议。")
 
-for r in (dashboard, positions, allocation, watchlist, plans,
-          strategy, signals, premium, discipline, review, wealth):
+for r in (dashboard, positions, allocation, watchlist, plans, budgets,
+          strategy, signals, premium, discipline, review, wealth,
+          wealth_archive):
     app.include_router(r.router, prefix="/api",
                        dependencies=[Depends(deps.token_required)])
 

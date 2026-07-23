@@ -2,7 +2,9 @@
 
 配套文档：[etf_functional_spec.md](etf_functional_spec.md)（功能说明）、[etf_architecture_design.md](etf_architecture_design.md)（架构设计）。本文档是数据库的最终建表参考（SQLite，WAL 模式），字段用 `--` 行内注释说明含义，按模块分组，是**唯一权威的建表 SQL 来源**——架构设计文档里出现的表结构片段以本文档为准，如有出入以本文档为准。
 
-> **本轮变更摘要**：**无新增表、无删除表**。新增功能"长期财富规划"严格遵守"事实数据才入库，预测结果不入库"的原则，只在 `strategy_config` 补了 `wealth.return_conservative/normal/optimistic` 三条种子参数（见五、风险与策略配置），其余全部是对已有表的只读查询 + 纯函数计算，详见七、不建表的模块。表总数维持 **21 张**。
+> **Phase 2 变更摘要**：新增 `investment_budget`，并为 `plan_execution` 增加
+> `budget_id`。预算表达用户确认的月度投入边界；建议与实际交易仍由
+> `plan_execution` / `trade_logs` 承载，不新增建议历史表。
 >
 > **实现阶段的增补**：`investment_plan` 补了 `start_date` 列（原因见该表说明）。已存在的库由 `database.migrate()` 自动 `ALTER TABLE ADD COLUMN` 补齐，幂等且不改动任何已有数据；以后再加列，往 `sqlite.py` 的 `_ADDED_COLUMNS` 追加一行即可。
 
@@ -166,6 +168,30 @@ CREATE TABLE IF NOT EXISTS investment_plan (
 ```
 
 > **`start_date` 是实现阶段发现并补上的**：没有这一列时，"年初至今执行率"会把计划创建之前的周次也算进分母——6月才建的计划，1~5月每周都被记成"漏投"，执行率显示成 10% 这种毫无意义的数字。有了它，分母取 `max(统计区间起点, start_date)`，只统计计划真正生效之后的周次。`set_investment_plan()` 在 `start_date` 传 `None` 时保留原值（首次创建记为当天），避免每次改金额都把起算点悄悄推后。
+
+### `investment_budget` —— 月度投资预算
+
+```sql
+CREATE TABLE IF NOT EXISTS investment_budget (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    period         TEXT NOT NULL UNIQUE,       -- YYYY-MM
+    planned_amount REAL NOT NULL DEFAULT 0,    -- 用户确认的本月投入预算
+    actual_amount  REAL NOT NULL DEFAULT 0,    -- 计划类交易实际投入缓存
+    status         TEXT NOT NULL DEFAULT 'active', -- active / closed
+    note           TEXT DEFAULT '',
+    created_at     TEXT NOT NULL,
+    updated_at     TEXT
+);
+```
+
+`actual_amount` 可由 `trade_logs` 中该月份的 `scheduled_dca` 与
+`enhanced_dca` 重算；`manual_buy`、`rebalance` 不进入预算执行。
+
+### `plan_execution` —— 计划执行与建议快照
+
+`budget_id` 指向生成本次建议时使用的月度预算。预算修改只影响尚未生成的建议，
+已经存在 `advice_generated_at` 的实例不会被覆盖。预算按月统计实际投入时允许兼容
+Phase 2 上线前、尚无 `budget_id` 的历史计划交易。
 
 > **`status` 是用户手动控制的计划开关，不是系统自动写入的交易状态**——例如用户自己决定"这只标的先停一停，不删除配置，以后想恢复还能直接改回 active"（`paused`），或者"彻底不再定投这只了"（`disabled`）。这和"今日计划"里"因溢价过高建议本次暂停"是两回事：后者是**每日临时的建议文案**，由 `daily_report.py` 当天计算，不落这个字段，也不影响 `status`；`status` 只反映用户自己长期的计划安排。`disabled` 的标的不进入"今日计划"展示，也不计入投资纪律统计的分母。
 

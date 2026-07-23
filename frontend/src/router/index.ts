@@ -1,7 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
 // 页面顺序即侧边栏顺序：先看结果（仪表盘/持仓/配置），再管规则（关注/计划/参数），
-// 最后是回顾与展望（市场监控/财富规划）。
+// 最后是回顾与长期档案（市场监控/财富积累）。
 const routes = [
   { path: '/', redirect: '/dashboard' },
   {
@@ -41,8 +41,8 @@ const routes = [
   },
   {
     path: '/wealth', name: 'wealth',
-    component: () => import('@/views/Wealth.vue'),
-    meta: { title: '财富规划', icon: 'Sunrise' },
+    component: () => import('@/views/WealthArchive.vue'),
+    meta: { title: '财富积累', icon: 'Sunrise' },
   },
 ]
 

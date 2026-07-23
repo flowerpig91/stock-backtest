@@ -90,6 +90,18 @@ def record_trade(code: str, action: str, shares: float, price: float,
                                   note=f"{action} {code} {shares}@{price}")
     # 3) 重算持仓（唯一写 portfolio 的入口）
     pos = recalculate_position(code)
+    if plan_execution_id is not None:
+        from monitor import investment_budget
+        from monitor import plan_execution_service
+        execution = plan_execution_service.refresh_execution_status(
+            plan_execution_id, as_of=date)
+        if execution and execution.get("budget_id"):
+            investment_budget.refresh_actual(int(execution["budget_id"]))
+    if action == "buy" and execution_type in {"scheduled_dca", "enhanced_dca"}:
+        from monitor import investment_budget
+        period_budget = investment_budget.get_budget(date[:7], refresh=False)
+        if period_budget:
+            investment_budget.refresh_actual(int(period_budget["id"]))
 
     realized_pnl = 0.0
     if action == "sell" and pos:

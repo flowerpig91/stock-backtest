@@ -21,6 +21,7 @@ def get_dashboard() -> dict:
     from monitor.portfolio import asset_calculator as ac
     from monitor.strategy import allocation as alloc_mod
     from monitor.strategy import cash_defense
+    from monitor import investment_budget
 
     today = _date.today().strftime("%Y-%m-%d")
 
@@ -29,6 +30,7 @@ def get_dashboard() -> dict:
 
     cash = cash_defense.evaluate_cash(asset["cash"], asset["total_asset"])
     cash_plan = cash_defense.evaluate_cash_plan(asset["cash"])
+    current_budget = investment_budget.budget_summary(today[:7])
 
     name_by_code = {e.code: e.name for e in db.all_etf_info()}
     recent_reports = db.get_daily_reports(days=30)
@@ -43,7 +45,8 @@ def get_dashboard() -> dict:
     # 定时扫描通常在交易时段执行。扫描前也应能展示今日计划与规则，因此规则指南
     # 回退到每只标的最近一次落库报告；状态卡仍只展示当天扫描结果。
     guide = _investment_guide(guide_reports, asset, cash, cash_plan, name_by_code)
-    _freeze_today_advice(guide, cash_plan)
+    _freeze_today_advice(guide, cash_plan, current_budget)
+    current_budget = investment_budget.budget_summary(today[:7])
 
     return {
         "as_of": today,
@@ -59,7 +62,9 @@ def get_dashboard() -> dict:
         "signals": db.recent_signals(10),
         "investment_status": _investment_status(
             asset, cash, cash_plan, discipline_stats, allocation, guide),
-        "funding_status": _funding_status(cash_plan),
+        "funding_status": _funding_status(
+            period=today[:7], as_of=_date.fromisoformat(today)),
+        "investment_budget": current_budget,
         "wealth_glance": _wealth_glance(),
     }
 
@@ -213,9 +218,14 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
     }
 
 
-def _freeze_today_advice(guide: dict, capacity: dict) -> None:
+def _freeze_today_advice(
+    guide: dict,
+    capacity: dict,
+    budget: dict | None = None,
+) -> None:
     """把今日全部计划作为一个批次分配现金，并首次固化到执行实例。"""
     from monitor import plan_execution_service as execution_service
+    from monitor import budget_allocator
 
     today = _date.today().isoformat()
     executions = execution_service.generate_execution_instances(today, today)
@@ -240,12 +250,13 @@ def _freeze_today_advice(guide: dict, capacity: dict) -> None:
             "action": item.get("action") or "base",
             "advice_reason": item.get("explanation") or "",
         })
+    budget_context = budget_allocator.build_context(today[:7], budget)
     frozen = execution_service.freeze_advice_batch(decisions, {
         "available_cash": capacity.get("available_cash") or 0.0,
         "min_cash": capacity.get("min_cash") or 0.0,
         "coverage_month": capacity.get("coverage_month"),
         "capacity_status": capacity.get("capacity_status") or "unconfigured",
-    })
+    }, budget_context=budget_context)
     frozen_by_code = {row["code"]: row for row in frozen}
     boosted_count = 0
     for item in guide.get("items", []):
@@ -475,31 +486,15 @@ def _investment_status(asset: dict, cash: dict, cash_plan: dict,
     }
 
 
-def _funding_status(capacity: dict) -> dict:
-    from monitor import plan_execution_service as execution_service
+def _funding_status(
+    period: str | None = None,
+    as_of: _date | None = None,
+) -> dict:
+    """资金状态唯一入口；不在 Dashboard 重复计算覆盖、预算和历史投入。"""
+    from monitor import funding_capacity
 
-    today = _date.today()
-    month_start = today.replace(day=1).isoformat()
-    rows = execution_service.list_execution_instances(
-        start=month_start, end=today.isoformat())
-    advised = [row for row in rows if row.get("advice_generated_at")]
-    executed = [
-        row for row in rows
-        if row.get("lifecycle_status") != "not_started"
-    ]
-    return {
-        "cash": capacity.get("current_cash"),
-        "min_cash": capacity.get("min_cash"),
-        "available_cash": capacity.get("available_cash"),
-        "coverage_month": capacity.get("coverage_month"),
-        "capacity_status": capacity.get("capacity_status"),
-        "label": capacity.get("label"),
-        "monthly_suggested": round(sum(
-            float(row.get("suggested_amount") or 0.0) for row in advised), 2),
-        # 实际投入是交易事实，不能要求历史实例必须具备 Phase 1.5 建议快照。
-        "monthly_actual": round(sum(
-            float(row.get("actual_amount") or 0.0) for row in executed), 2),
-    }
+    return funding_capacity.build_funding_status(
+        period=period, as_of=as_of, history_months=6)
 
 
 def _risk_exposure_star(signals: list[dict], cash: dict, cash_plan: dict,

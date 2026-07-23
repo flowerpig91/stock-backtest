@@ -49,6 +49,9 @@ def allocate_funding_budgets(
     available = round(max(0.0, float(available_cash or 0.0)), 2)
     for row in rows:
         rule = max(0.0, float(row.get("rule_suggested_amount") or 0.0))
+        if row.get("max_budget_amount") is not None:
+            rule = min(
+                rule, max(0.0, float(row.get("max_budget_amount") or 0.0)))
         planned = max(0.0, float(row.get("planned_amount") or 0.0))
         row["_rule"] = rule
         row["_base_need"] = min(rule, planned)
@@ -77,6 +80,7 @@ def freeze_advice_batch(
     decisions: list[dict],
     capacity: dict,
     generated_at: str | None = None,
+    budget_context: dict | None = None,
 ) -> list[dict]:
     """首次固化一批执行实例的建议；刷新和已关联交易均不能覆盖。"""
     if not decisions:
@@ -125,9 +129,16 @@ def freeze_advice_batch(
             "planned_amount": float(execution["planned_amount"] or 0.0),
         })
 
+    if budget_context is not None:
+        from monitor import budget_allocator
+        pending = budget_allocator.cap_decisions(pending, budget_context)
     remaining_cash = max(
         0.0, float(capacity.get("available_cash") or 0.0) - reserved_budget)
-    allocated = allocate_funding_budgets(pending, remaining_cash)
+    funding_pool = remaining_cash
+    if budget_context is not None:
+        funding_pool = min(
+            funding_pool, float(budget_context.get("remaining_budget") or 0.0))
+    allocated = allocate_funding_budgets(pending, funding_pool)
     with db.get_conn() as conn:
         for item in allocated:
             reason = item.get("advice_reason") or ""
@@ -145,7 +156,7 @@ def freeze_advice_batch(
                 "coverage_month_snapshot=?,capacity_status=?,"
                 "funding_budget_amount=?,rule_suggested_amount=?,"
                 "suggested_amount=?,action=?,advice_reason=?,"
-                "advice_generated_at=?,updated_at=? "
+                "advice_generated_at=?,budget_id=?,updated_at=? "
                 "WHERE id=? AND advice_generated_at IS NULL "
                 "AND NOT EXISTS(SELECT 1 FROM trade_logs"
                 " WHERE plan_execution_id=plan_execution.id)",
@@ -160,6 +171,7 @@ def freeze_advice_batch(
                     item.get("action") or "base",
                     reason,
                     generated_at,
+                    budget_context.get("budget_id") if budget_context else None,
                     generated_at,
                     item["execution_id"],
                 ),
@@ -486,6 +498,14 @@ def associate_trade(
         if trade is None:
             raise ValueError(f"交易 {trade_id} 不存在")
         old_execution_id = trade["plan_execution_id"]
+        affected_budget_ids: set[int] = set()
+        if old_execution_id is not None:
+            old_execution = conn.execute(
+                "SELECT budget_id FROM plan_execution WHERE id=?",
+                (old_execution_id,),
+            ).fetchone()
+            if old_execution and old_execution["budget_id"] is not None:
+                affected_budget_ids.add(int(old_execution["budget_id"]))
 
         if plan_execution_id is not None:
             execution = conn.execute(
@@ -497,6 +517,8 @@ def associate_trade(
                 raise ValueError("只有买入交易可以关联定投计划")
             if execution["code"] != trade["code"]:
                 raise ValueError("交易标的与计划实例不一致")
+            if execution["budget_id"] is not None:
+                affected_budget_ids.add(int(execution["budget_id"]))
 
         conn.execute(
             "UPDATE trade_logs SET plan_execution_id=?,execution_type=? WHERE id=?",
@@ -505,6 +527,10 @@ def associate_trade(
 
     for execution_id in {old_execution_id, plan_execution_id} - {None}:
         refresh_execution_status(int(execution_id))
+    if affected_budget_ids:
+        from monitor import investment_budget
+        for budget_id in affected_budget_ids:
+            investment_budget.refresh_actual(budget_id)
 
     with db.get_conn() as conn:
         updated = conn.execute(

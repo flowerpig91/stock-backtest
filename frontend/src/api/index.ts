@@ -84,6 +84,10 @@ export const api = {
   setStrategyParam: (body: object) => put<any>('/strategy-config', body),
   cashPlan: () => get<any>('/cash-plan'),
   setCashPlan: (body: object) => put<any>('/cash-plan', body),
+  investmentBudget: (period?: string) =>
+    get<any>('/investment-budget', period ? { period } : undefined),
+  investmentBudgets: (limit = 24) => get<any[]>('/investment-budgets', { limit }),
+  setInvestmentBudget: (body: object) => put<any>('/investment-budget', body),
   systemConfig: () => get<Record<string, string>>('/system-config'),
   setSystemConfig: (body: object) => put<any>('/system-config', body),
 
@@ -102,6 +106,11 @@ export const api = {
   discipline: (period = 'ytd') => get<any>('/discipline', { period }),
   monthlyReview: (year?: number, month?: number) =>
     get<any>('/monthly-review', year && month ? { year, month } : undefined),
+  wealthArchive: (historyMonths = 12, asOf?: string) =>
+    get<any>('/wealth-archive', {
+      history_months: historyMonths,
+      ...(asOf ? { as_of: asOf } : {}),
+    }),
   wealthPlanning: (years = 10) => get<any>('/wealth-planning', { years }),
 }
 

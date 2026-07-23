@@ -8,7 +8,9 @@ const loading = ref(true)
 const submitting = ref(false)
 const config = ref<Record<string, Record<string, number>>>({})
 const cashPlan = ref<any>(null)
+const investmentBudget = ref<any>(null)
 const sysConfig = ref<Record<string, string>>({})
+const currentPeriod = new Date().toISOString().slice(0, 7)
 
 /** 策略组与参数的中文说明。库里存的是英文键，界面必须讲人话。 */
 const GROUP_META: Record<string, { title: string; desc: string }> = {
@@ -48,17 +50,38 @@ const PARAM_LABEL: Record<string, string> = {
 async function load() {
   loading.value = true
   try {
-    const [c, cp, sc] = await Promise.all([
+    const [c, cp, sc, budget] = await Promise.all([
       api.strategyConfig(), api.cashPlan(), api.systemConfig(),
+      api.investmentBudget(currentPeriod),
     ])
     config.value = c
     cashPlan.value = cp
     sysConfig.value = sc
+    investmentBudget.value = budget
     Object.assign(planForm, cp.plan ?? {
       min_cash: 0, monthly_invest_amount: cp.suggested_monthly, emergency_months: 6,
     })
+    Object.assign(budgetForm, budget.budget ?? {
+      period: currentPeriod, planned_amount: 0, status: 'active', note: '',
+    })
   } finally {
     loading.value = false
+  }
+}
+
+/* 月度投资预算：由用户确认，系统只给历史能力参考。 */
+const budgetForm = reactive({
+  period: currentPeriod, planned_amount: 0, status: 'active', note: '',
+})
+
+async function saveBudget() {
+  submitting.value = true
+  try {
+    await api.setInvestmentBudget({ ...budgetForm })
+    ElMessage.success(`${budgetForm.period} 投资预算已保存`)
+    await load()
+  } finally {
+    submitting.value = false
   }
 }
 
@@ -145,6 +168,60 @@ onMounted(load)
         </el-card>
       </el-col>
     </el-row>
+
+    <el-card shadow="never" class="mb16">
+      <template #header>
+        <div>
+          <b>本月投资预算</b>
+          <span class="muted">　你确认本月准备投入多少，系统只负责分配和复盘</span>
+        </div>
+      </template>
+      <el-row :gutter="20">
+        <el-col :span="12">
+          <el-form :model="budgetForm" label-width="100px">
+            <el-form-item label="预算周期">
+              <el-date-picker v-model="budgetForm.period" type="month"
+                              value-format="YYYY-MM" style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="计划投入">
+              <el-input-number v-model="budgetForm.planned_amount" :min="0" :step="1000"
+                               style="width: 100%" />
+            </el-form-item>
+            <el-form-item label="状态">
+              <el-radio-group v-model="budgetForm.status">
+                <el-radio-button value="active">执行中</el-radio-button>
+                <el-radio-button value="closed">已关闭</el-radio-button>
+              </el-radio-group>
+            </el-form-item>
+            <el-form-item label="备注">
+              <el-input v-model="budgetForm.note" placeholder="例如：本月收入变化，主动降低投入" />
+            </el-form-item>
+          </el-form>
+          <el-button type="primary" :loading="submitting" @click="saveBudget">保存预算</el-button>
+        </el-col>
+        <el-col :span="12">
+          <el-descriptions :column="1" border>
+            <el-descriptions-item label="过去6个月平均实际投入">
+              {{ money(investmentBudget?.funding_capacity?.average_monthly_capacity ?? 0) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="历史投入参考范围">
+              {{ money(investmentBudget?.funding_capacity?.suggested_budget_min ?? 0) }}
+              ～ {{ money(investmentBudget?.funding_capacity?.suggested_budget_max ?? 0) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="当前可投资现金">
+              {{ money(investmentBudget?.funding_capacity?.available_cash ?? 0) }}
+            </el-descriptions-item>
+            <el-descriptions-item label="本月实际预算投入">
+              {{ money(investmentBudget?.budget?.actual_amount ?? 0) }}
+            </el-descriptions-item>
+          </el-descriptions>
+          <div class="disclaimer" style="margin-top: 12px">
+            历史区间只提供事实参考，系统不会自动替你确定预算，也不会因为预算低于原计划
+            就判定“没有纪律”。预算修改只影响尚未生成的建议，不倒改历史执行快照。
+          </div>
+        </el-col>
+      </el-row>
+    </el-card>
 
     <el-row :gutter="16">
       <el-col :span="12">
