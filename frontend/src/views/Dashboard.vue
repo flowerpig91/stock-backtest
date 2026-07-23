@@ -117,13 +117,14 @@ onMounted(load)
 <template>
   <div class="page" v-loading="loading">
     <div class="mb16" style="display: flex; align-items: center; gap: 12px">
-      <h2 style="margin: 0">仪表盘</h2>
+      <h2 style="margin: 0">今日陪伴</h2>
       <span class="muted">{{ d?.as_of }}</span>
       <el-tag v-if="d?.market_state" :type="MARKET_STATE_TAG[d.market_state.market_state]" effect="dark">
         市场：{{ MARKET_STATE_LABEL[d.market_state.market_state] }}
       </el-tag>
       <span v-if="d?.market_state?.note" class="muted">{{ d.market_state.note }}</span>
       <div style="flex: 1" />
+      <el-button @click="$router.push('/market')">市场详情</el-button>
       <el-button :loading="scanning" type="primary" @click="runScan">
         <el-icon><Refresh /></el-icon>&nbsp;立即扫描
       </el-button>
@@ -465,8 +466,18 @@ onMounted(load)
                   数据截至 {{ item.report_date }}
                 </el-tag>
                 <b class="guide-execution" :class="item.premium_paused ? 'pnl-down' : ''">
-                  {{ ACTION_LABEL[item.action] ?? item.action }}
-                  <template v-if="item.suggested_amount > 0"> {{ money(item.suggested_amount) }}</template>
+                  <template v-if="item.execution_status === '已执行'">
+                    已完成 {{ money(item.actual_amount) }}
+                  </template>
+                  <template v-else-if="item.execution_status === '按规则等待'">
+                    按规则等待
+                  </template>
+                  <template v-else>
+                    {{ ACTION_LABEL[item.action] ?? item.action }}
+                    <template v-if="item.suggested_amount > 0">
+                      {{ money(item.suggested_amount) }}
+                    </template>
+                  </template>
                 </b>
               </div>
             </template>

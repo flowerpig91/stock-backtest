@@ -225,6 +225,11 @@ def _asset_signal(item: dict, result: dict, record: bool) -> dict:
     reason = "\n".join(reason_lines)
     signal = _mk_signal("asset", result["level_key"], item["name"], item["code"],
                         reason, record, value=result["score"], replace_same_day=True)
+    # 机会等级和风险等级是两个独立维度。即使没有机会星级，只要综合结果要求
+    # 暂停增强（例如 QDII 溢价偏高），也必须进入异常通知，不能因
+    # opportunity_0 默认映射为 INFO 而被 Telegram 过滤。
+    if result["risks"] and signal["notify_level"] == "INFO":
+        signal["notify_level"] = "WARNING"
     signal["opportunity"] = result
     return signal
 
@@ -252,11 +257,136 @@ def _push(result: dict) -> None:
         return
 
     top = "CRITICAL" if any(s["notify_level"] == "CRITICAL" for s in pushable) else "WARNING"
-    lines = [f"🛡️ ETF 监控提醒  {result['as_of']}", ""]
-    lines += [f"• {s['reason']}" for s in pushable]
-    ok = send_notification("\n".join(lines), level=top)
+    ok = send_notification(_format_companion_message(result, pushable), level=top)
     if ok:
         notif_service.mark_sent(pushable)
+
+
+def _format_companion_message(result: dict, signals: list[dict]) -> str:
+    """把既有信号整理成行动优先的陪伴通知，不改变任何策略结论。"""
+    assets = [s for s in signals if s.get("type") == "asset" and s.get("opportunity")]
+    lines = ["🛡️ ETF Keep 投资陪伴", str(result["as_of"]), "", "📌 今日行动", ""]
+
+    if assets:
+        for signal in assets:
+            opportunity = signal["opportunity"]
+            icon, label = _companion_level(opportunity)
+            lines.extend([
+                f"{signal['name']}",
+                f"{icon} {label}",
+                f"建议：{_companion_action(opportunity['action'])}",
+                "",
+            ])
+    else:
+        lines.extend(["今天没有需要特别调整的资产，继续按计划执行。", ""])
+
+    lines.extend(["💡 为什么", ""])
+    for signal in assets:
+        opportunity = signal["opportunity"]
+        lines.append(signal["name"])
+        lines.extend(_companion_reasons(opportunity))
+        lines.append(f"判断：{_companion_judgement(opportunity)}")
+        lines.append("")
+
+    cash_label = {
+        "green": "充裕", "normal": "充足", "yellow": "偏紧", "red": "需优先保护",
+    }.get((result.get("cash") or {}).get("level"), "待确认")
+    plan_label = "按计划执行" if result.get("dca_plan") else "暂无启用计划"
+    risk_names = [s["name"] for s in assets if s["opportunity"].get("risks")]
+    risk_summary = (
+        f"{'、'.join(risk_names)}溢价风险"
+        if risk_names else "暂无需要特别关注的风险"
+    )
+    lines.extend([
+        "📊 当前状态",
+        "",
+        f"现金储备：{cash_label}",
+        f"投资计划：{plan_label}",
+        f"重点关注：{risk_summary}",
+        "",
+        "🔎 详细依据（供复盘）",
+        "",
+    ])
+    lines.extend([f"• {s['reason']}\n" for s in signals])
+    return "\n".join(lines).rstrip()
+
+
+def _companion_level(opportunity: dict) -> tuple[str, str]:
+    level = opportunity.get("level", 0)
+    if level >= 3:
+        return "🔵", "三级机会"
+    if level == 2:
+        return "🟡", "二级关注"
+    if level == 1:
+        return "🟢", "一级关注"
+    if opportunity.get("risks"):
+        return "🟠", "风险关注"
+    return "⚪", "保持观察"
+
+
+def _companion_action(action: str) -> str:
+    """仅缩短展示文案；原始 action 仍完整保存在信号与详细依据中。"""
+    if "暂停场内增强" in action:
+        return "保持基础定投，暂停增强"
+    if "暂停场内买入" in action:
+        return "暂停场内买入，等待溢价改善"
+    if "配置已经偏高" in action:
+        return "保持计划，不做增强"
+    if "现金安全垫不足" in action:
+        return "暂停增强，优先恢复现金储备"
+    return {
+        "一级机会：在基础定投上适度增强": "基础定投，可适度增强",
+        "二级机会：深度回撤且明显低配，可分批增加投入": "深度回撤，可分批增加投入",
+        "三级机会：极端回撤且配置不足，可分批启用备用资金":
+            "极端回撤，可分批启用备用资金",
+        "保持基础定投，不额外追涨或加仓": "保持基础定投，不额外加仓",
+    }.get(action, action)
+
+
+def _companion_reasons(opportunity: dict) -> list[str]:
+    distances = opportunity.get("distances") or {}
+    d52, d60 = distances.get("52w"), distances.get("60d")
+    reasons = []
+    if d52 is not None and d52 <= -10:
+        reasons.append(f"✓ 距52周高点约 {d52:.0f}%")
+    elif d60 is not None:
+        reasons.append(f"✓ 距近期高点约 {d60:.0f}%")
+
+    position = {
+        "far_below_target_amount": "当前配置明显低于目标",
+        "below_target_amount": "当前配置低于目标",
+        "near_target_amount": "当前配置接近目标",
+        "target_reached": "当前配置已达到目标",
+        "above_target_amount": "当前配置高于目标",
+    }.get(opportunity.get("position_status"))
+    if position:
+        reasons.append(f"✓ {position}")
+
+    cash = {
+        "abundant": "现金储备充裕",
+        "sufficient": "现金储备充足",
+        "tight": "现金储备偏紧",
+        "insufficient": "现金安全垫不足",
+    }.get(opportunity.get("cash_status"))
+    if cash:
+        reasons.append(f"✓ {cash}")
+
+    risks = opportunity.get("risks") or []
+    if risks:
+        reasons.extend(f"⚠ {risk}" for risk in risks)
+    return reasons
+
+
+def _companion_judgement(opportunity: dict) -> str:
+    if opportunity.get("risks"):
+        return "价格存在机会，但需优先控制溢价风险。"
+    return {
+        "normal": "市场处于正常波动，继续执行长期计划。",
+        "short_adjustment": "普通回撤，符合适度增强条件。",
+        "medium_adjustment": "中期调整，长期配置机会有所提升。",
+        "deep_drawdown": "回撤加深，可按既定规则分批投入。",
+        "extreme_opportunity": "长期配置机会提升，仍应分批执行。",
+    }.get(opportunity.get("market_state"), "保持计划并持续观察。")
 
 
 def _load_history(code: str):

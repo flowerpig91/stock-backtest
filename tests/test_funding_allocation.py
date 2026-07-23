@@ -11,7 +11,11 @@ from monitor import investment_budget, monthly_review
 from monitor import plan_execution_service as execution_service
 from monitor.database import sqlite
 from monitor.portfolio import position_service
-from web.routers.dashboard import _funding_status, _today_plan
+from web.routers.dashboard import (
+    _funding_status,
+    _sync_guide_execution_summary,
+    _today_plan,
+)
 from web.routers.plans import list_plan_executions
 
 
@@ -283,6 +287,21 @@ class FundingAllocationTests(unittest.TestCase):
 
         self.assertEqual(result[0]["status"], "已执行")
         self.assertEqual(result[0]["actual_amount"], 3422)
+
+    def test_guide_summary_does_not_treat_completed_day_as_pending(self) -> None:
+        guide = {
+            "regular_action": "今日 1 项待执行",
+            "items": [{"code": "513650", "is_execution_day": True}],
+        }
+        _sync_guide_execution_summary(guide, [{
+            "code": "513650",
+            "status": "已执行",
+            "actual_amount": 3422,
+        }])
+
+        self.assertEqual(guide["regular_action"], "今日1项已完成")
+        self.assertEqual(guide["items"][0]["execution_status"], "已执行")
+        self.assertEqual(guide["items"][0]["actual_amount"], 3422)
 
 
 if __name__ == "__main__":

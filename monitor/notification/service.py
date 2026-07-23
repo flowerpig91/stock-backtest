@@ -27,7 +27,6 @@ from monitor.notification import telegram
 logger = logging.getLogger(__name__)
 
 _LEVELS = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
-_ICON = {"INFO": "ℹ️", "WARNING": "⚠️", "CRITICAL": "🚨"}
 _DEDUP_WINDOW = timedelta(hours=24)
 
 
@@ -70,13 +69,14 @@ def send_notification(message: str, level: str = "INFO") -> bool:
     if _LEVELS.get(level, 0) < _LEVELS.get(config.NOTIFY_MIN_LEVEL, 1):
         return False
 
-    text = f"{_ICON.get(level, '')} [{level}]\n{message}"
-
     if not config.telegram_configured():
-        logger.warning("未配置 Telegram（TELEGRAM_BOT_TOKEN/CHAT_ID），通知未发送：\n%s", text)
+        logger.warning("未配置 Telegram（TELEGRAM_BOT_TOKEN/CHAT_ID），通知未发送：\n%s",
+                       message)
         return False
 
-    ok = telegram.send(text)
+    # level 仅用于内部过滤与日志，不再暴露 WARNING/CRITICAL 技术等级。
+    # 对长期投资陪伴产品而言，报警式前缀容易制造不必要的紧张感。
+    ok = telegram.send(message)
     log = logger.info if ok else logger.error
     log("Telegram 推送%s（%s）", "成功" if ok else "失败", level)
     return ok

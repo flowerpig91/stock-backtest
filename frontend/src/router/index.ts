@@ -1,49 +1,61 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
-// 页面顺序即侧边栏顺序：先看结果（仪表盘/持仓/配置），再管规则（关注/计划/参数），
-// 最后是回顾与长期档案（市场监控/财富积累）。
+// 一级导航按用户问题收敛为：今天做什么、长期怎么投、资金如何安排、过去走了多远。
+// 旧页面保留真实路由但不进入侧边栏，保证书签和详情入口兼容。
 const routes = [
-  { path: '/', redirect: '/dashboard' },
+  { path: '/', redirect: '/today' },
   {
-    path: '/dashboard', name: 'dashboard',
+    path: '/today', name: 'today',
     component: () => import('@/views/Dashboard.vue'),
-    meta: { title: '仪表盘', icon: 'Odometer' },
+    meta: { title: '今日陪伴', icon: 'Odometer' },
   },
+  {
+    path: '/plan', name: 'plan',
+    component: () => import('@/views/InvestmentPlanHub.vue'),
+    meta: { title: '我的投资计划', icon: 'Calendar' },
+  },
+  {
+    path: '/funding', name: 'funding',
+    component: () => import('@/views/Funding.vue'),
+    meta: { title: '我的资金能力', icon: 'Wallet' },
+  },
+  {
+    path: '/growth', name: 'growth',
+    component: () => import('@/views/WealthArchive.vue'),
+    meta: { title: '我的投资成长', icon: 'Sunrise' },
+  },
+  { path: '/dashboard', redirect: '/today' },
   {
     path: '/positions', name: 'positions',
     component: () => import('@/views/Positions.vue'),
-    meta: { title: '持仓管理', icon: 'Wallet' },
+    meta: { parent: '/plan' },
   },
   {
     path: '/allocation', name: 'allocation',
     component: () => import('@/views/Allocation.vue'),
-    meta: { title: '资产配置', icon: 'PieChart' },
+    meta: { parent: '/plan' },
   },
   {
     path: '/watchlist', name: 'watchlist',
     component: () => import('@/views/Watchlist.vue'),
-    meta: { title: '关注列表', icon: 'Star' },
+    meta: { parent: '/plan' },
   },
   {
     path: '/plans', name: 'plans',
     component: () => import('@/views/Plans.vue'),
-    meta: { title: '定投计划', icon: 'Calendar' },
+    meta: { parent: '/plan' },
   },
   {
     path: '/strategy', name: 'strategy',
     component: () => import('@/views/Strategy.vue'),
-    meta: { title: '策略参数', icon: 'Setting' },
+    meta: { parent: '/plan' },
   },
   {
     path: '/market', name: 'market',
     component: () => import('@/views/Market.vue'),
-    meta: { title: '市场监控', icon: 'TrendCharts' },
+    meta: { parent: '/today' },
   },
-  {
-    path: '/wealth', name: 'wealth',
-    component: () => import('@/views/WealthArchive.vue'),
-    meta: { title: '财富积累', icon: 'Sunrise' },
-  },
+  { path: '/wealth', redirect: '/growth' },
 ]
 
 export default createRouter({ history: createWebHistory(), routes })

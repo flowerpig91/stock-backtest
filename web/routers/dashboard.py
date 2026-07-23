@@ -46,6 +46,8 @@ def get_dashboard() -> dict:
     # 回退到每只标的最近一次落库报告；状态卡仍只展示当天扫描结果。
     guide = _investment_guide(guide_reports, asset, cash, cash_plan, name_by_code)
     _freeze_today_advice(guide, cash_plan, current_budget)
+    today_plan = _today_plan(reports, name_by_code, guide)
+    _sync_guide_execution_summary(guide, today_plan)
     current_budget = investment_budget.budget_summary(today[:7])
 
     return {
@@ -56,7 +58,7 @@ def get_dashboard() -> dict:
         "allocation": allocation,
         "market_state": db.get_market_state(today),
         "overnight": db.get_overnight_reference(today),
-        "today_plan": _today_plan(reports, name_by_code, guide),
+        "today_plan": today_plan,
         "investment_guide": guide,
         "status_cards": _status_cards(reports),
         "signals": db.recent_signals(10),
@@ -363,6 +365,36 @@ def _today_plan(reports: list[dict], name_by_code: dict,
     return out
 
 
+def _sync_guide_execution_summary(
+    guide: dict,
+    today_plan: list[dict],
+) -> None:
+    """用真实执行实例更新指南，执行日并不等于仍待执行。"""
+    if not today_plan:
+        guide["regular_action"] = "今天不是定投日"
+        return
+
+    plan_by_code = {row["code"]: row for row in today_plan}
+    for item in guide.get("items", []):
+        execution = plan_by_code.get(item["code"])
+        if execution is None:
+            continue
+        item["execution_status"] = execution["status"]
+        item["actual_amount"] = execution.get("actual_amount") or 0.0
+
+    completed = sum(row["status"] == "已执行" for row in today_plan)
+    waited = sum(row["status"] == "按规则等待" for row in today_plan)
+    pending = len(today_plan) - completed - waited
+    segments = []
+    if completed:
+        segments.append(f"{completed}项已完成")
+    if waited:
+        segments.append(f"{waited}项按规则等待")
+    if pending:
+        segments.append(f"{pending}项待执行")
+    guide["regular_action"] = "今日" + "，".join(segments)
+
+
 def _status_cards(reports: list[dict]) -> list[dict]:
     """今日状态卡：描述"当前环境是什么"，不给"该做什么"。"""
     from monitor.config import PREMIUM_RULES
@@ -444,9 +476,16 @@ def _investment_status(asset: dict, cash: dict, cash_plan: dict,
     else:
         plan_sustainability = "尚未配置现金流计划"
 
-    due_count = sum(
-        1 for row in guide.get("items", [])
+    due_items = [
+        row for row in guide.get("items", [])
         if row.get("is_execution_day")
+    ]
+    pending_due_count = sum(
+        row.get("execution_status") not in {"已执行", "按规则等待"}
+        for row in due_items
+    )
+    completed_due_count = sum(
+        row.get("execution_status") == "已执行" for row in due_items
     )
     paused = [
         row for row in guide.get("items", [])
@@ -459,14 +498,17 @@ def _investment_status(asset: dict, cash: dict, cash_plan: dict,
     if (cash_plan.get("available_cash") or 0.0) <= 0:
         current_action = "可投资现金不足，先保留安全垫"
         action_level = "danger"
+    elif completed_due_count and not pending_due_count:
+        current_action = f"今日{completed_due_count}项计划已完成，无需调整"
+        action_level = "success"
     elif paused:
         current_action = "保持基础计划，暂停高溢价标的增强"
         action_level = "warning"
     elif over_target:
         current_action = "继续执行计划，优先补足低配资产"
         action_level = "warning"
-    elif due_count:
-        current_action = f"今日有{due_count}项计划，按计划执行"
+    elif pending_due_count:
+        current_action = f"今日有{pending_due_count}项计划待执行"
         action_level = "primary"
     else:
         current_action = "继续执行计划，无需调整"

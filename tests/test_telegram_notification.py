@@ -53,9 +53,9 @@ class TelegramNotificationTests(unittest.TestCase):
 
     @patch("monitor.notification.service.telegram.send", return_value=True)
     @patch("monitor.notification.service.config.telegram_configured", return_value=True)
-    def test_service_adds_warning_prefix(self, _configured, send):
+    def test_service_hides_internal_warning_prefix(self, _configured, send):
         self.assertTrue(service.send_notification("综合信号测试", level="WARNING"))
-        send.assert_called_once_with("⚠️ [WARNING]\n综合信号测试")
+        send.assert_called_once_with("综合信号测试")
 
     @patch("monitor.notification.service.telegram.send")
     def test_info_level_is_filtered_before_sending(self, send):
