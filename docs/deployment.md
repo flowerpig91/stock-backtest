@@ -20,9 +20,21 @@ cd frontend && npm install && npm run build && cd ..
 
 `web/main.py` 会自动挂载 `frontend/dist`，构建完访问后端端口即可。
 
-## 二、密码与通知配置
+## 二、登录账号与通知配置
 
-简单部署可直接修改 `monitor/config.py`：
+首次启动会创建 `admin` 账号，并把全部旧业务数据归属到该账号。未设置环境变量时，
+初始账号和密码均为 `admin`。推荐部署时显式设置更安全的密码：
+
+```bash
+export ETF_INITIAL_USERNAME="admin"
+export ETF_INITIAL_PASSWORD="请替换为强密码"
+export ETF_JWT_SECRET="$(openssl rand -hex 32)"
+```
+
+初始用户创建后，密码保存在数据库的不可逆摘要中；后续可在网页左下角修改密码。
+`ETF_INITIAL_PASSWORD` 只负责首次创建用户，不会覆盖用户已修改的密码。
+
+通知仍可直接修改 `monitor/config.py`：
 
 ```python
 WEB_ACCESS_TOKEN = "你的登录密码"
@@ -33,22 +45,20 @@ TELEGRAM_CHAT_ID_CONFIG = "123456789"
 环境变量仍可使用且优先级更高。若项目会提交到公开仓库，请保持配置文件中的密钥
 为空并使用环境变量，避免泄露。
 
-开发环境的 `monitor/config.py` 默认设置 `SQLITE_WAL_ENABLED = False`，以便用
-Navicat 等工具临时打开 SQLite 数据库。部署生产环境时建议改为 `True`，保持 WAL
-模式。
-
-生产环境也支持 MySQL。设置 `DATABASE_URL` 后系统使用 SQLAlchemy ORM 管理 MySQL
-表结构；SQLite 到 MySQL 的完整迁移步骤、校验和回滚方式见
+系统运行时只支持 MySQL，并使用 SQLAlchemy ORM 管理表结构。首次从旧版本升级时，
+SQLite 到 MySQL 的完整迁移步骤和校验方式见
 [MySQL 迁移说明](mysql_migration.md)。
 
 | 变量 | 必需性 | 说明 |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | 要用 TG 通知则必需 | Bot Token |
 | `TELEGRAM_CHAT_ID` | 可选 | 也可在「策略参数 → 系统设置」页改，它不是密钥，只是收件地址 |
-| `ETF_ACCESS_TOKEN` | **绑非本机地址时必需** | Web 访问令牌，见下方安全说明 |
+| `ETF_INITIAL_USERNAME` | 首次部署可选 | 初始管理员账号，默认 `admin` |
+| `ETF_INITIAL_PASSWORD` | 首次部署建议设置 | 初始管理员密码，默认 `admin` |
+| `ETF_JWT_SECRET` | 生产环境建议设置 | Access Token 签名密钥；不设则兼容使用 `WEB_ACCESS_TOKEN` |
 | `ETF_HOST` | 可选 | 显式告诉程序监听地址（不设则从命令行参数推断） |
 | `ETF_DISABLE_SCHEDULER` | 可选 | 设为 `1` 时不启动定时任务（调试用） |
-| `DATABASE_URL` | 可选 | MySQL SQLAlchemy URL；不设时继续使用 SQLite |
+| `DATABASE_URL` | 建议设置 | MySQL SQLAlchemy URL；不设时使用 `monitor/config.py` 的 MySQL 地址 |
 
 程序日志同时输出到控制台和 `logs/etf-keep.log`。每天零点自动归档为带日期的文件，
 例如 `etf-keep.log.2026-07-22`，默认保留最近 30 天；可在 `monitor/config.py`
@@ -57,22 +67,20 @@ Navicat 等工具临时打开 SQLite 数据库。部署生产环境时建议改�
 ## 三、启动
 
 ```bash
-# 本机自用：不需要令牌
+# 本机与服务器均通过登录页访问
 uvicorn web.main:app --host 127.0.0.1 --port 8000
 
-# 服务器部署：必须先设令牌
-export ETF_ACCESS_TOKEN="$(openssl rand -hex 24)"
+# 服务器部署
+export ETF_INITIAL_USERNAME="admin"
+export ETF_INITIAL_PASSWORD="请替换为强密码"
+export ETF_JWT_SECRET="$(openssl rand -hex 32)"
 export TELEGRAM_BOT_TOKEN="123456:ABC..."
 export TELEGRAM_CHAT_ID="123456789"
 uvicorn web.main:app --host 0.0.0.0 --port 8000
 ```
 
-**安全行为**：未设 `ETF_ACCESS_TOKEN` 时，程序按监听地址决定放不放行——
-
-- 绑 `127.0.0.1` → 放行（本机自用，省掉每次带 header 的麻烦）
-- 绑其他地址 → **拒绝所有 `/api` 请求并在启动时打印警告**
-
-这是刻意设计的：忘了设令牌就把资产页暴露到公网，是这个系统能犯的最危险的错误，
+除 `/api/health` 和 `/api/auth/login|refresh` 外，业务 API 都要求
+`Authorization: Bearer <access_token>`。网页会自动刷新短期 Access Token；退出或修改密码会撤销刷新会话。
 所以默认值必须是"拒绝"而不是"放行"。
 
 ## 四、systemd 常驻
@@ -119,8 +127,8 @@ sudo journalctl -u etf-keep -f
 
 2. **确认访问令牌已设**（绑 0.0.0.0 时）：启动日志里不应出现 `[安全] ⚠️` 警告。
 
-3. **确认数据库可写**：SQLite 模式检查 `monitor_data/monitor.db`；MySQL 模式检查
-   `DATABASE_URL` 可连接且迁移报告为 `ok: true`。程序启动时会幂等创建 ORM 表。
+3. **确认数据库可写**：检查 `DATABASE_URL` 可连接且迁移报告为 `ok: true`。
+   程序启动时会幂等创建 ORM 表。
 
 4. **收敛访问面**：即使有令牌，也建议用防火墙只放行自己的 IP，或走
    Cloudflare Tunnel / Tailscale 之类，把令牌当兜底而不是唯一防线。
@@ -147,14 +155,5 @@ python monitor.py --schedule      # 纯命令行的常驻定时器（不启 Web�
 
 ## 七、备份
 
-SQLite 模式下数据库是单个文件，直接复制即可；程序也内置了备份函数：
-
-```python
-from monitor import database as db
-db.backup_db()   # → monitor_data/backup/etf_invest_YYYYMMDD.db
-```
-
-因为开了 WAL 模式，冷备份时建议连 `.db-wal` 一起复制，或先停进程。
-
-MySQL 模式请使用 `mysqldump` 或云数据库快照。应用内 `backup_db()` 不会代替数据库
+请使用 `mysqldump` 或云数据库快照。应用内 `backup_db()` 不会代替数据库
 服务器的备份能力。

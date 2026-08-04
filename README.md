@@ -233,9 +233,9 @@ python monitor.py --no-record          # 不写 SQLite（临时试跑）
 monitor/
 ├── config.py              # 关注列表 / 阈值 / 定时 / 存储 / Telegram 配置
 ├── fetch.py               # 实时快照获取（场内价 + IOPV，akshare）
-├── database/              # SQLite 数据中心
+├── database/              # MySQL / SQLAlchemy 数据中心
 │   ├── models.py          #   dataclass 数据模型
-│   └── sqlite.py          #   连接 / 建表 / 种子 / 增删查 / 备份
+│   └── sqlite.py          #   旧库迁移与测试兼容（非运行时数据库）
 ├── portfolio/
 │   ├── position_service.py  # 交易流水 → 自动算持仓/成本/现金
 │   └── asset_calculator.py  # 市值 / 盈亏 / 仓位 / 每日快照
@@ -257,7 +257,7 @@ monitor.py                 # 入口
 
 ## 数据库（数据中心）
 
-零依赖 SQLite（`monitor_data/monitor.db`），是整个系统的数据中心：
+MySQL 是系统唯一运行时数据中心，SQLAlchemy ORM 负责表结构和连接管理：
 
 - `etf_info` — ETF 基础信息（名称/类型/是否 QDII，不写死在代码）
 - `trade_logs` — 交易流水（**唯一真相源**）
@@ -301,13 +301,13 @@ db.set_investment_plan("513100", "weekly", 1000, 1.3)  # 定投计划
 且仅 `WARNING` 及以上级别，日常不打扰。可直接在 `monitor/config.py` 修改：
 
 ```python
-WEB_ACCESS_TOKEN = "你的登录密码"
 TELEGRAM_BOT_TOKEN_CONFIG = "123456:ABC..."
 TELEGRAM_CHAT_ID_CONFIG = "123456789"
 ```
 
-环境变量 `ETF_ACCESS_TOKEN`、`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 的
-优先级更高；配置修改后需要重启服务。
+网页已使用账号密码登录。首次部署建议设置 `ETF_INITIAL_USERNAME`、
+`ETF_INITIAL_PASSWORD` 和 `ETF_JWT_SECRET`；详见 [部署说明](docs/deployment.md)。
+`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 环境变量优先级更高，配置修改后需要重启服务。
 
 Telegram 自动化测试默认不会真的发消息：
 

@@ -5,7 +5,7 @@ SQLite 数据中心：连接、建表、种子数据、增删查、备份。
 上层（position_service / daily_report / scan / discipline / ...）只调用这里的函数，
 不直接写 SQL。完整字段注释见 docs/database_schema.md，本文件是它的落地实现。
 
-文件位置：monitor_data/monitor.db（见 config.DB_PATH）
+文件位置：monitor_data/monitor.db。仅供旧库迁移和单元测试使用。
 """
 from __future__ import annotations
 
@@ -16,9 +16,7 @@ from contextlib import contextmanager
 from datetime import datetime, date as _date
 
 from monitor.config import (
-    DB_PATH,
     MONITOR_DIR,
-    SQLITE_WAL_ENABLED,
     STRATEGY_VERSION,
     WATCHLIST,
 )
@@ -27,6 +25,7 @@ from monitor.database.models import (
 )
 
 logger = logging.getLogger(__name__)
+DB_PATH = MONITOR_DIR / "monitor.db"
 
 # ─────────────────────────── 建表 ──────────────────────────────────
 
@@ -334,8 +333,7 @@ CREATE TABLE IF NOT EXISTS system_config (
 def get_conn():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
-    journal_mode = "WAL" if SQLITE_WAL_ENABLED else "DELETE"
-    conn.execute(f"PRAGMA journal_mode={journal_mode}")
+    conn.execute("PRAGMA journal_mode=DELETE")
     try:
         yield conn
         conn.commit()

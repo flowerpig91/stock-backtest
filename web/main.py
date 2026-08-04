@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from web import deps  # noqa: E402
 from web.routers import (  # noqa: E402
-    allocation, budgets, dashboard, discipline, plans, positions,
+    allocation, auth, budgets, dashboard, discipline, plans, positions,
     premium, review, signals, strategy, watchlist, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
@@ -40,19 +40,6 @@ ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 
 _scheduler = None
-
-
-def _bound_host() -> str:
-    """uvicorn 的监听地址：优先读环境变量，其次从命令行参数猜，默认按本机处理。"""
-    host = os.getenv("ETF_HOST")
-    if host:
-        return host
-    argv = sys.argv
-    if "--host" in argv:
-        i = argv.index("--host")
-        if i + 1 < len(argv):
-            return argv[i + 1]
-    return "127.0.0.1"
 
 
 def _start_scheduler():
@@ -93,12 +80,6 @@ async def lifespan(app: FastAPI):
     from monitor import database as db
     db.init_db()      # 建表 + 补列 + 种子数据，幂等
 
-    host = _bound_host()
-    deps.LOCAL_ONLY = host in ("127.0.0.1", "localhost", "::1")
-    if not deps.LOCAL_ONLY and not deps.ACCESS_TOKEN:
-        logger.warning("服务监听在 %s 但未配置访问密码，所有 /api 请求将被拒绝。"
-                       "请修改 monitor/config.py 或设置 ETF_ACCESS_TOKEN 后重启。", host)
-
     if os.getenv("ETF_DISABLE_SCHEDULER") != "1":
         _scheduler = _start_scheduler()
 
@@ -111,6 +92,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="ETF Keep", version="1.5", lifespan=lifespan,
               description="个人 ETF 定投驾驶舱：不做交易执行，只做展示/记录/建议。")
+
+app.include_router(auth.router, prefix="/api")
 
 for r in (dashboard, positions, allocation, watchlist, plans, budgets,
           strategy, signals, premium, discipline, review, wealth,

@@ -42,6 +42,8 @@ def init_db() -> None:
     _legacy.seed_watchlist()
     _legacy.seed_premium_thresholds()
     _legacy.backfill_premium_statistics()
+    from monitor.database.user_migration import migrate_initial_user
+    migrate_initial_user()
 
 
 def backup_db(backup_dir=None):

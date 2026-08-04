@@ -1,44 +1,63 @@
 import axios from 'axios'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 
 const TOKEN_KEY = 'etf_access_token'
+const REFRESH_KEY = 'etf_refresh_token'
+const USER_KEY = 'etf_current_user'
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY) ?? ''
 export const setToken = (t: string) => localStorage.setItem(TOKEN_KEY, t)
+export const getRefreshToken = () => localStorage.getItem(REFRESH_KEY) ?? ''
+export const getStoredUser = () => {
+  try { return JSON.parse(localStorage.getItem(USER_KEY) || 'null') }
+  catch { return null }
+}
+export const isLoggedIn = () => Boolean(getToken() && getRefreshToken())
+export const clearAuth = () => {
+  localStorage.removeItem(TOKEN_KEY)
+  localStorage.removeItem(REFRESH_KEY)
+  localStorage.removeItem(USER_KEY)
+}
+const saveAuth = (data: any) => {
+  localStorage.setItem(TOKEN_KEY, data.access_token)
+  localStorage.setItem(REFRESH_KEY, data.refresh_token)
+  localStorage.setItem(USER_KEY, JSON.stringify(data.user))
+}
 
 const http = axios.create({ baseURL: '/api', timeout: 120_000 })
 
 http.interceptors.request.use((cfg) => {
   const t = getToken()
-  if (t) cfg.headers['X-Access-Token'] = t
+  if (t) cfg.headers.Authorization = `Bearer ${t}`
   return cfg
 })
 
-// 401 时弹一次输入框让用户补 token，而不是把人扔到一个空白页面上自己猜原因。
-// 本机自用（后端绑 127.0.0.1 且未设 token）时后端直接放行，这段不会触发。
-let promptOpen = false
+let refreshing: Promise<any> | null = null
 http.interceptors.response.use(
   (r) => r,
   async (err) => {
     const status = err.response?.status
-    if (status === 401 && !promptOpen) {
-      promptOpen = true
+    const original = err.config as any
+    const isAuthRequest = String(original?.url || '').startsWith('/auth/')
+    if (status === 401 && !isAuthRequest && !original?._retried && getRefreshToken()) {
+      original._retried = true
       try {
-        const { value } = await ElMessageBox.prompt(
-          '此服务需要访问密码（在 monitor/config.py 中配置，也可由 ETF_ACCESS_TOKEN 环境变量覆盖）。',
-          '需要访问令牌',
-          { inputType: 'password', confirmButtonText: '保存', cancelButtonText: '取消' },
-        )
-        if (value) {
-          setToken(value)
-          ElMessage.success('已保存，正在重试')
-          return http(err.config)
-        }
-      } catch {
-        /* 用户取消 */
+        refreshing ??= http.post('/auth/refresh', { refresh_token: getRefreshToken() })
+        const response = await refreshing
+        saveAuth(response.data)
+        original.headers.Authorization = `Bearer ${response.data.access_token}`
+        return http(original)
+      } catch (refreshError) {
+        clearAuth()
+        if (window.location.pathname !== '/login') window.location.assign('/login')
+        return Promise.reject(refreshError)
       } finally {
-        promptOpen = false
+        refreshing = null
       }
+    }
+    if (status === 401 && !isAuthRequest) {
+      clearAuth()
+      if (window.location.pathname !== '/login') window.location.assign('/login')
     } else if (status !== 401) {
       ElMessage.error(err.response?.data?.detail ?? err.message ?? '请求失败')
     }
@@ -52,6 +71,25 @@ const post = <T>(url: string, body?: object, params?: object) =>
 const put = <T>(url: string, body?: object) => http.put<T>(url, body).then((r) => r.data)
 
 export const api = {
+  login: async (username: string, password: string) => {
+    const data = await post<any>('/auth/login', { username, password })
+    saveAuth(data)
+    return data
+  },
+  me: () => get<any>('/auth/me'),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    put<any>('/auth/password', {
+      current_password: currentPassword,
+      new_password: newPassword,
+    }),
+  logout: async () => {
+    const refreshToken = getRefreshToken()
+    try {
+      if (refreshToken) await post<any>('/auth/logout', { refresh_token: refreshToken })
+    } finally {
+      clearAuth()
+    }
+  },
   dashboard: () => get<any>('/dashboard'),
   scan: (notify = false) => post<any>('/scan', undefined, { notify }),
   snapshots: (limit = 180) => get<any[]>('/snapshots', { limit }),

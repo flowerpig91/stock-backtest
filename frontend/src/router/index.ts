@@ -1,8 +1,14 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { isLoggedIn } from '@/api'
 
 // 一级导航按用户问题收敛为：今天做什么、长期怎么投、资金如何安排、过去走了多远。
 // 旧页面保留真实路由但不进入侧边栏，保证书签和详情入口兼容。
 const routes = [
+  {
+    path: '/login', name: 'login',
+    component: () => import('@/views/Login.vue'),
+    meta: { public: true, layout: 'blank' },
+  },
   { path: '/', redirect: '/today' },
   {
     path: '/today', name: 'today',
@@ -58,5 +64,12 @@ const routes = [
   { path: '/wealth', redirect: '/growth' },
 ]
 
-export default createRouter({ history: createWebHistory(), routes })
+const router = createRouter({ history: createWebHistory(), routes })
+router.beforeEach((to) => {
+  if (to.meta.public) return isLoggedIn() ? '/today' : true
+  if (!isLoggedIn()) return { path: '/login', query: { redirect: to.fullPath } }
+  return true
+})
+
+export default router
 export { routes }

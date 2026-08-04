@@ -82,19 +82,14 @@ WEALTH_MILESTONES = [500_000, 1_000_000, 3_000_000, 5_000_000]
 # ─────────────────────── 存储 ───────────────────────────────────────
 MONITOR_DIR = ROOT_DIR / "monitor_data"
 MONITOR_DIR.mkdir(exist_ok=True)
-DB_PATH = MONITOR_DIR / "monitor.db"
 
-# SQLAlchemy 数据库地址。迁移期间留空时继续使用旧 SQLite；生产切换 MySQL 时
-# 建议通过 DATABASE_URL 环境变量覆盖，避免把数据库密码提交进仓库：
+# ETF Keep 运行时只支持 MySQL。建议通过 DATABASE_URL 环境变量覆盖，避免把
+# 数据库密码提交进仓库：
 # mysql+pymysql://etf_keep:password@127.0.0.1:3306/etf_keep?charset=utf8mb4
 DATABASE_URL_CONFIG = "mysql+pymysql://root:qwe123456@192.168.9.253:3307/stock?charset=utf8mb4"
-DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip() or (
-    f"sqlite:///{DB_PATH}"
-)
-
-# 本地开发需要用 Navicat 等外部工具临时查看数据库，因此关闭 WAL，使用兼容性
-# 更好的 DELETE journal mode。部署生产环境时建议改为 True，以提升并发读写能力。
-SQLITE_WAL_ENABLED = False
+DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip()
+if not DATABASE_URL.startswith("mysql"):
+    raise RuntimeError("ETF Keep 运行时仅支持 MySQL，请配置 mysql+pymysql:// DATABASE_URL")
 
 # ─────────────────────── 程序日志 ────────────────────────────────────
 LOG_DIR = ROOT_DIR / "logs"
@@ -109,7 +104,7 @@ LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 # systemd、Docker 等部署方式覆盖。修改后需要重启服务。
 #
 # 注意：此文件若会提交到公开仓库，请不要填写真实密钥，改用环境变量。
-WEB_ACCESS_TOKEN = "flowerpig"             # Web 登录密码；留空时本机访问无需密码
+WEB_ACCESS_TOKEN = "admin"                 # 旧版共享密码兼容配置；新登录默认 admin/admin
 TELEGRAM_BOT_TOKEN_CONFIG = "8837437907:AAH-YSkmppMw1mu4lxkuku2-gb5e5WZc7nA"          # 例如：123456789:AAExampleToken
 TELEGRAM_CHAT_ID_CONFIG = "-1004466214362"            # 例如：123456789
 

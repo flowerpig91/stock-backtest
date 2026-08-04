@@ -4,12 +4,7 @@
 上层统一 `from monitor import database as db` 后调用这里再导出的函数，
 不直接 import monitor.database.sqlite，也不手写 SQL。
 """
-from monitor.config import DATABASE_URL
-
-if DATABASE_URL.startswith("sqlite"):
-    from monitor.database import sqlite as _repository
-else:
-    from monitor.database import orm_repository as _repository
+from monitor.database import orm_repository as _repository
 
 from monitor.database.models import (  # noqa: F401
     EtfInfo, TradeLog, PositionSyncLog, Position, AccountFund, PortfolioSnapshot,
@@ -17,7 +12,8 @@ from monitor.database.models import (  # noqa: F401
 
 # Keep explicit names here: this is the stable contract consumed by services.
 get_conn = _repository.get_conn
-init_db = _repository.init_db
+def init_db():
+    _repository.init_db()
 migrate = _repository.migrate
 seed_etf_info = _repository.seed_etf_info
 seed_strategy_config = _repository.seed_strategy_config

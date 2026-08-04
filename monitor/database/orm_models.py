@@ -311,6 +311,30 @@ class SystemConfigOrm(Base):
     value: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class UserOrm(Base):
+    __tablename__ = "users"
+    __table_args__ = (UniqueConstraint("username", name="uq_users_username"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = s(64)
+    password_hash: Mapped[str] = s(255)
+    display_name: Mapped[str] = s(128, default="")
+    role: Mapped[str] = s(32, default="user")
+    status: Mapped[str] = s(16, default="active")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class UserSessionOrm(Base):
+    __tablename__ = "user_sessions"
+    __table_args__ = (Index("idx_user_sessions_user", "user_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    refresh_token_hash: Mapped[str] = s(64, unique=True)
+    expires_at: Mapped[str] = s(32)
+    revoked_at: Mapped[str | None] = s(32, nullable=True)
+    created_at: Mapped[str] = s(32)
+
+
 ORM_MODELS = [
     EtfInfoOrm, TradeLogOrm, PositionSyncLogOrm, PortfolioOrm, AccountFundOrm,
     PortfolioSnapshotOrm, AssetAllocationOrm, CashPlanOrm, StrategyConfigOrm,
@@ -318,7 +342,7 @@ ORM_MODELS = [
     EtfPriceHistoryOrm, RangeMetricOrm, PremiumHistoryOrm,
     QdiiPremiumThresholdOrm, OvernightReferenceOrm, WatchlistOrm,
     MarketStateDailyOrm, DailyPositionReportOrm, SignalHistoryOrm,
-    NotificationLogOrm, SystemConfigOrm,
+    NotificationLogOrm, SystemConfigOrm, UserOrm, UserSessionOrm,
 ]
 
 MODEL_BY_TABLE = {model.__tablename__: model for model in ORM_MODELS}
@@ -350,6 +374,8 @@ TABLE_COMMENTS = {
     "signal_history": "资产级市场信号历史",
     "notification_log": "通知发送降噪记录",
     "system_config": "非敏感系统键值配置",
+    "users": "ETF Keep登录用户",
+    "user_sessions": "用户刷新会话",
 }
 
 COMMON_COLUMN_COMMENTS = {
@@ -468,6 +494,14 @@ COMMON_COLUMN_COMMENTS = {
     "last_send_time": "最近一次通知发送时间",
     "key": "配置键",
     "value": "配置值",
+    "username": "登录账号，系统内唯一",
+    "password_hash": "不可逆密码摘要",
+    "display_name": "用户显示名称",
+    "role": "用户角色：admin或user",
+    "user_id": "所属用户ID",
+    "refresh_token_hash": "刷新令牌SHA-256摘要",
+    "expires_at": "会话过期时间",
+    "revoked_at": "会话撤销时间",
 }
 
 COLUMN_COMMENT_OVERRIDES = {

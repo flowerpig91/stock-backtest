@@ -20,7 +20,9 @@ from datetime import datetime
 
 from monitor import database as db
 from monitor import plan_execution_service
-from monitor.config import DB_PATH, MONITOR_DIR
+from monitor.config import MONITOR_DIR
+
+DB_PATH = MONITOR_DIR / "monitor.db"
 
 
 def preview_legacy_trade_migration() -> dict:

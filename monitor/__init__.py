@@ -6,7 +6,7 @@
   - QDII 溢价率监控                     → monitor.strategy.premium
   - 52 周回撤决策系统                   → monitor.strategy.drawdown
   - 今日行动摘要                        → monitor.summary
-  - 历史记录（SQLite）                  → monitor.database
+  - 历史记录（MySQL / SQLAlchemy ORM）  → monitor.database
   - 每日扫描编排                        → monitor.scan
   - 定时任务（APScheduler 10:00/14:30/23:30） → monitor.scheduler
 

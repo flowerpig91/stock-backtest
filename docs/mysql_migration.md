@@ -1,9 +1,7 @@
 # ETF Keep 迁移到 MySQL
 
-项目现在支持两种数据库入口：
-
-- 未配置 `DATABASE_URL`：继续使用原 SQLite，便于本地开发和回滚。
-- 配置 `DATABASE_URL=mysql+pymysql://...`：由 SQLAlchemy ORM 建表并通过 MySQL 运行。
+ETF Keep 运行时只使用 MySQL，并由 SQLAlchemy ORM 建表和访问数据。旧 SQLite 文件
+仅作为一次性迁移来源，不再是运行时数据库。
 
 迁移不会删除 SQLite 文件。完成校验并观察一段时间后再自行归档旧库。
 
@@ -101,12 +99,5 @@ python -m monitor.sync_mysql_comments --apply
 
 ## 6. 回滚
 
-停止程序，取消 `DATABASE_URL` 后重启，即恢复读取原 SQLite：
-
-```bash
-unset DATABASE_URL
-uvicorn web.main:app --host 127.0.0.1 --port 8000
-```
-
-切换到 MySQL 后产生的新数据不会自动反向同步到 SQLite。正式切换前应安排短暂停机，
-避免双库同时写入。
+切换后产生的新数据只写入 MySQL，不会反向同步到旧 SQLite。需要回滚时应恢复 MySQL
+备份或数据库快照，不能通过取消 `DATABASE_URL` 切回 SQLite。

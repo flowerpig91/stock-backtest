@@ -15,9 +15,11 @@ from typing import Any
 
 from sqlalchemy import Float, Integer, create_engine, delete, func, select
 
-from monitor.config import DATABASE_URL, DB_PATH
+from monitor.config import DATABASE_URL, MONITOR_DIR
 from monitor.database.orm_base import Base
 from monitor.database.orm_models import MODEL_BY_TABLE, ORM_MODELS
+
+DB_PATH = MONITOR_DIR / "monitor.db"
 
 
 def _sqlite_tables(conn: sqlite3.Connection) -> set[str]:
