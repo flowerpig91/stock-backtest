@@ -50,6 +50,19 @@ def migrate_initial_user() -> int:
     dialect = engine.dialect.name
     with engine.begin() as connection:
         existing_tables = set(inspect(connection).get_table_names())
+        if "user_sessions" in existing_tables:
+            session_columns = {
+                column["name"]
+                for column in inspect(connection).get_columns("user_sessions")
+            }
+            if "device_id" not in session_columns:
+                definition = (
+                    "VARCHAR(128) NULL COMMENT '客户端安装实例标识'"
+                    if dialect == "mysql" else "TEXT"
+                )
+                connection.execute(text(
+                    f"ALTER TABLE user_sessions ADD COLUMN device_id {definition}"
+                ))
         for table in PRIVATE_TABLES:
             if table not in existing_tables:
                 continue

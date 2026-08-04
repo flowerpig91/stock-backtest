@@ -21,7 +21,7 @@ from monitor.database.orm_models import UserOrm, UserSessionOrm
 
 UTC = timezone.utc
 PBKDF2_ITERATIONS = 310_000
-ACCESS_MINUTES = int(os.getenv("ETF_ACCESS_TOKEN_MINUTES", "30"))
+ACCESS_MINUTES = int(os.getenv("ETF_ACCESS_TOKEN_MINUTES", "15"))
 REFRESH_DAYS = int(os.getenv("ETF_REFRESH_TOKEN_DAYS", "30"))
 
 
@@ -75,13 +75,14 @@ def _jwt_secret() -> bytes:
     return secret.encode()
 
 
-def create_access_token(user: UserOrm) -> tuple[str, int]:
+def create_access_token(user: UserOrm, session_id: int | None = None) -> tuple[str, int]:
     now = _now()
     expires = now + timedelta(minutes=ACCESS_MINUTES)
     header = _b64encode(json.dumps(
         {"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     payload = _b64encode(json.dumps({
-        "sub": str(user.id), "username": user.username, "role": user.role,
+        "sub": str(user.id), "sid": session_id,
+        "username": user.username, "role": user.role,
         "iat": int(now.timestamp()), "exp": int(expires.timestamp()),
     }, separators=(",", ":")).encode())
     signature = _b64encode(hmac.new(
@@ -121,16 +122,20 @@ def get_user(user_id: int) -> UserOrm | None:
         return user
 
 
-def issue_tokens(user: UserOrm) -> dict:
-    access_token, expires_in = create_access_token(user)
+def issue_tokens(user: UserOrm, device_id: str | None = None) -> dict:
     refresh_token = secrets.token_urlsafe(48)
     token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
     with session_scope() as session:
-        session.add(UserSessionOrm(
+        record = UserSessionOrm(
             user_id=user.id, refresh_token_hash=token_hash,
+            device_id=device_id,
             expires_at=_iso(_now() + timedelta(days=REFRESH_DAYS)),
             created_at=_iso(_now()),
-        ))
+        )
+        session.add(record)
+        session.flush()
+        session_id = int(record.id)
+    access_token, expires_in = create_access_token(user, session_id)
     return {
         "access_token": access_token, "refresh_token": refresh_token,
         "token_type": "bearer", "expires_in": expires_in,
@@ -151,14 +156,17 @@ def refresh_tokens(refresh_token: str) -> tuple[UserOrm, dict] | None:
             return None
         record.revoked_at = _iso(_now())
         session.expunge(user)
-    return user, issue_tokens(user)
+    return user, issue_tokens(user, record.device_id)
 
 
-def revoke_refresh_token(refresh_token: str) -> None:
+def revoke_refresh_token(refresh_token: str, user_id: int | None = None) -> None:
     token_hash = hashlib.sha256(refresh_token.encode()).hexdigest()
     with session_scope() as session:
-        record = session.scalar(select(UserSessionOrm).where(
-            UserSessionOrm.refresh_token_hash == token_hash))
+        statement = select(UserSessionOrm).where(
+            UserSessionOrm.refresh_token_hash == token_hash)
+        if user_id is not None:
+            statement = statement.where(UserSessionOrm.user_id == user_id)
+        record = session.scalar(statement)
         if record and not record.revoked_at:
             record.revoked_at = _iso(_now())
 

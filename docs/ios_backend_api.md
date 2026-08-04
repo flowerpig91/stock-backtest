@@ -5,6 +5,8 @@
 > 目标客户端：ETF Keep iOS（SwiftUI）  
 > 文档状态：账号登录与旧数据归属已实现；完整业务数据隔离仍按本文后续阶段推进
 
+客户端开发请优先阅读：[ETF Keep iOS 客户端 API 契约](ios_client_api.md)。本文保留服务端架构、迁移和多用户演进设计，不作为 Swift 字段模型的唯一来源。
+
 ## 1. 结论
 
 当前后端的投资业务能力已经足够支撑 iOS App：Dashboard、资产、现金、交易、计划、机会、复盘和长期档案均可复用。
@@ -133,6 +135,22 @@ CREATE TABLE user_devices (
 
 ## 5. API 版本与认证
 
+### 5.0 当前实现状态（2026-08-04）
+
+已实现：
+
+- `/api/v1/auth/login|refresh|logout`
+- `/api/v1/me`、资料修改和密码修改
+- JWT Access Token（15分钟）与轮换 Refresh Token（30天）
+- JWT 包含 `sub`、`sid`、`iat`、`exp`
+- APNs 设备登记、删除和通知偏好
+- 本文第7节全部业务接口的 `/api/v1` 版本
+- 统一错误字段 `code/detail/request_id` 和响应头 `X-Request-ID`
+- AI教练接口占位（未实现分析能力）
+
+当前仅开放迁移生成的 `admin` 账号。虽然旧私有数据已经填充 `user_id`，Repository
+层的复合唯一约束和逐用户过滤尚未完成，因此在完成第10节改造前不得创建第二个账号。
+
 ### 5.1 Base URL
 
 多用户版本使用：
@@ -210,16 +228,10 @@ Authorization: Bearer <access_token>
 - iOS 将 Token 存入 Keychain
 - JWT 至少包含 `sub`、`session_id`、`exp`、`iat`
 
-### 5.4 当前共享令牌兼容
+### 5.4 网页兼容入口
 
-现有 `X-Access-Token` 仅用于管理员迁移和开发调试，不作为多用户正式认证。
-
-迁移期间可以：
-
-- `/api/*`：继续使用共享 Token，对应默认管理员用户
-- `/api/v1/*`：使用 Bearer Token 和用户隔离
-
-完成 iOS 切换后关闭公网 `/api/*` 兼容入口。
+当前 `/api/*` 与 `/api/v1/*` 都使用 Bearer Token。前者保留给现有 Vue 网页，后者是
+iOS 正式契约。共享 `X-Access-Token` 已退出运行时认证，不应在新客户端实现。
 
 ## 6. 通用约定
 
@@ -495,14 +507,9 @@ ETF_INITIAL_PASSWORD
 ETF_INITIAL_DISPLAY_NAME
 ```
 
-禁止：
-
-- 在源码或迁移脚本中写死初始密码
-- 把密码输出到日志或迁移报告
-- 在数据库中保存明文密码
-- 没有初始账号时自动生成一个无人知道的随机账号
-
-迁移工具对密码执行与正式注册相同的 Argon2id/bcrypt 哈希。创建成功后只在报告中输出 `user_id` 和用户名，不输出密码及密码哈希。
+当前开发默认账号为 `admin/admin`，只用于首次内网启动。生产部署必须通过
+`ETF_INITIAL_PASSWORD` 覆盖并在首次登录后修改。迁移工具使用带随机盐和高迭代次数的
+PBKDF2-HMAC-SHA256，只保存不可逆摘要；日志和迁移报告不能输出密码或密码摘要。
 
 ### 12.2 推荐迁移命令
 

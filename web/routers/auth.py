@@ -13,6 +13,7 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+    device_id: str | None = Field(default=None, max_length=128)
 
 
 class RefreshRequest(BaseModel):
@@ -32,7 +33,10 @@ def login(body: LoginRequest) -> dict:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="账号或密码不正确",
         )
-    return {**auth.issue_tokens(user), "user": auth.public_user(user)}
+    return {
+        **auth.issue_tokens(user, body.device_id),
+        "user": auth.public_user(user),
+    }
 
 
 @router.post("/refresh")
@@ -48,8 +52,11 @@ def refresh(body: RefreshRequest) -> dict:
 
 
 @router.post("/logout")
-def logout(body: RefreshRequest) -> dict:
-    auth.revoke_refresh_token(body.refresh_token)
+def logout(
+    body: RefreshRequest,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    auth.revoke_refresh_token(body.refresh_token, user.id)
     return {"ok": True}
 
 

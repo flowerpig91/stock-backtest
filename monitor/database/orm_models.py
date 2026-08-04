@@ -330,9 +330,38 @@ class UserSessionOrm(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(Integer)
     refresh_token_hash: Mapped[str] = s(64, unique=True)
+    device_id: Mapped[str | None] = s(128, nullable=True)
     expires_at: Mapped[str] = s(32)
     revoked_at: Mapped[str | None] = s(32, nullable=True)
     created_at: Mapped[str] = s(32)
+
+
+class UserDeviceOrm(Base):
+    __tablename__ = "user_devices"
+    __table_args__ = (
+        UniqueConstraint("user_id", "device_id", name="uq_user_device"),
+        Index("idx_user_devices_user", "user_id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    device_id: Mapped[str] = s(128)
+    platform: Mapped[str] = s(20, default="ios")
+    device_token: Mapped[str] = s(255)
+    environment: Mapped[str] = s(20, default="sandbox")
+    enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str] = s(32)
+
+
+class NotificationPreferenceOrm(Base):
+    __tablename__ = "notification_preferences"
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    telegram_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    apns_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    morning_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    afternoon_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    timezone: Mapped[str] = s(64, default="Asia/Shanghai")
+    updated_at: Mapped[str] = s(32)
 
 
 ORM_MODELS = [
@@ -343,6 +372,7 @@ ORM_MODELS = [
     QdiiPremiumThresholdOrm, OvernightReferenceOrm, WatchlistOrm,
     MarketStateDailyOrm, DailyPositionReportOrm, SignalHistoryOrm,
     NotificationLogOrm, SystemConfigOrm, UserOrm, UserSessionOrm,
+    UserDeviceOrm, NotificationPreferenceOrm,
 ]
 
 MODEL_BY_TABLE = {model.__tablename__: model for model in ORM_MODELS}
@@ -376,6 +406,8 @@ TABLE_COMMENTS = {
     "system_config": "非敏感系统键值配置",
     "users": "ETF Keep登录用户",
     "user_sessions": "用户刷新会话",
+    "user_devices": "用户移动端推送设备",
+    "notification_preferences": "用户通知偏好",
 }
 
 COMMON_COLUMN_COMMENTS = {
@@ -500,8 +532,18 @@ COMMON_COLUMN_COMMENTS = {
     "role": "用户角色：admin或user",
     "user_id": "所属用户ID",
     "refresh_token_hash": "刷新令牌SHA-256摘要",
+    "device_id": "客户端安装实例标识",
     "expires_at": "会话过期时间",
     "revoked_at": "会话撤销时间",
+    "platform": "客户端平台",
+    "device_token": "APNs设备令牌",
+    "environment": "推送环境：sandbox或production",
+    "enabled": "是否启用：1是，0否",
+    "telegram_enabled": "是否启用Telegram通知",
+    "apns_enabled": "是否启用APNs通知",
+    "morning_enabled": "是否接收上午广播",
+    "afternoon_enabled": "是否接收下午广播",
+    "timezone": "用户时区",
 }
 
 COLUMN_COMMENT_OVERRIDES = {

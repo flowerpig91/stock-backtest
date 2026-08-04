@@ -17,18 +17,20 @@ from __future__ import annotations
 import os
 import sys
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fastapi import Depends, FastAPI  # noqa: E402
+from fastapi import Depends, FastAPI, HTTPException, Request  # noqa: E402
+from fastapi.exceptions import RequestValidationError  # noqa: E402
 from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from web import deps  # noqa: E402
 from web.routers import (  # noqa: E402
-    allocation, auth, budgets, dashboard, discipline, plans, positions,
+    allocation, auth, budgets, dashboard, discipline, ios, plans, positions,
     premium, review, signals, strategy, watchlist, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
@@ -93,12 +95,52 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="ETF Keep", version="1.5", lifespan=lifespan,
               description="个人 ETF 定投驾驶舱：不做交易执行，只做展示/记录/建议。")
 
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    request.state.request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request.state.request_id
+    return response
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+    code_by_status = {
+        400: "BAD_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN",
+        404: "NOT_FOUND", 409: "CONFLICT", 429: "RATE_LIMITED",
+        501: "NOT_IMPLEMENTED", 503: "SERVICE_UNAVAILABLE",
+    }
+    return JSONResponse(
+        status_code=exc.status_code,
+        headers=exc.headers,
+        content={
+            "code": code_by_status.get(exc.status_code, "REQUEST_FAILED"),
+            "detail": exc.detail,
+            "request_id": request.state.request_id,
+        },
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(status_code=422, content={
+        "code": "VALIDATION_ERROR",
+        "detail": "请求参数格式不正确",
+        "errors": exc.errors(),
+        "request_id": request.state.request_id,
+    })
+
 app.include_router(auth.router, prefix="/api")
+app.include_router(auth.router, prefix="/api/v1")
+app.include_router(ios.router, prefix="/api/v1")
 
 for r in (dashboard, positions, allocation, watchlist, plans, budgets,
           strategy, signals, premium, discipline, review, wealth,
           wealth_archive):
     app.include_router(r.router, prefix="/api",
+                       dependencies=[Depends(deps.token_required)])
+    app.include_router(r.router, prefix="/api/v1",
                        dependencies=[Depends(deps.token_required)])
 
 
