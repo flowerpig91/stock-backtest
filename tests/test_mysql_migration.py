@@ -4,7 +4,13 @@ import unittest
 from pathlib import Path
 
 from monitor.database.orm_models import MODEL_BY_TABLE
-from monitor.database.sqlalchemy_compat import _bind_qmarks, _translate_sql
+from sqlalchemy import create_engine
+
+from monitor.database.sqlalchemy_compat import (
+    ConnectionAdapter,
+    _bind_qmarks,
+    _translate_sql,
+)
 from monitor.migrate_sqlite_to_mysql import migrate_database
 
 
@@ -90,6 +96,18 @@ class MysqlMigrationTests(unittest.TestCase):
                 "INSERT INTO daily_position_report(date,name) VALUES(:date,:name)",
                 {"date": "2026-08-04"},
             )
+
+    def test_result_row_supports_position_name_and_dict_access(self):
+        engine = create_engine("sqlite:///:memory:")
+        with engine.begin() as connection:
+            row = ConnectionAdapter(connection).execute(
+                "SELECT COALESCE(SUM(value),0) AS total FROM "
+                "(SELECT 12.5 AS value UNION ALL SELECT 7.5 AS value)"
+            ).fetchone()
+
+        self.assertEqual(row[0], 20.0)
+        self.assertEqual(row["total"], 20.0)
+        self.assertEqual(dict(row), {"total": 20.0})
 
     def test_orm_schema_covers_current_sqlite_schema(self):
         conn = sqlite3.connect("monitor_data/monitor.db")

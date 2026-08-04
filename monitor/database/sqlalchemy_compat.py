@@ -15,21 +15,50 @@ from sqlalchemy import text
 from monitor.database.orm_base import get_engine
 
 
+class RowAdapter(Mapping):
+    """Expose a SQLAlchemy Row with both sqlite3.Row access styles.
+
+    Legacy code uses a mix of ``row[0]``, ``row["column"]`` and ``dict(row)``.
+    SQLAlchemy's ``RowMapping`` supports the latter two but not positional
+    indexes, so keep the original Row and present a small Mapping facade.
+    """
+
+    def __init__(self, row):
+        self._row = row
+        self._mapping = row._mapping
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return self._row[key]
+        return self._mapping[key]
+
+    def __iter__(self):
+        return iter(self._mapping)
+
+    def __len__(self):
+        return len(self._mapping)
+
+
 class ResultAdapter:
     def __init__(self, result):
         self._result = result
         self.lastrowid = getattr(result, "lastrowid", None)
 
     def fetchone(self):
-        return self._result.mappings().fetchone() if self._result.returns_rows else None
+        if not self._result.returns_rows:
+            return None
+        row = self._result.fetchone()
+        return RowAdapter(row) if row is not None else None
 
     def fetchall(self):
-        return self._result.mappings().fetchall() if self._result.returns_rows else []
+        if not self._result.returns_rows:
+            return []
+        return [RowAdapter(row) for row in self._result.fetchall()]
 
     def __iter__(self):
         if not self._result.returns_rows:
             return iter(())
-        return iter(self._result.mappings())
+        return (RowAdapter(row) for row in self._result)
 
 
 def _mysql_upsert(sql: str) -> str:
