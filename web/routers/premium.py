@@ -8,6 +8,35 @@ from monitor import database as db, premium_monitor
 router = APIRouter(tags=["premium"])
 
 
+def _with_nav_reference(rows: list[dict]) -> list[dict]:
+    """Add a chart-ready NAV reference without changing stored facts.
+
+    Official unit NAV is preferred.  QDII official NAV is often published with
+    a delay, so a realtime scan may only have IOPV for the current trading day.
+    In that case expose IOPV explicitly as a realtime reference instead of
+    leaving the chart's NAV line stale.
+    """
+    result: list[dict] = []
+    for raw in rows:
+        row = dict(raw)
+        unit_nav = row.get("unit_nav")
+        iopv = row.get("iopv")
+        if unit_nav is not None:
+            row["nav_reference"] = unit_nav
+            row["nav_reference_type"] = "official_unit_nav"
+            row["nav_reference_label"] = "单位净值"
+        elif iopv is not None:
+            row["nav_reference"] = iopv
+            row["nav_reference_type"] = "realtime_iopv"
+            row["nav_reference_label"] = "实时IOPV参考净值"
+        else:
+            row["nav_reference"] = None
+            row["nav_reference_type"] = None
+            row["nav_reference_label"] = None
+        result.append(row)
+    return result
+
+
 @router.get("/premium-history")
 def premium_history(code: str, days: int = Query(default=365, le=1825)) -> dict:
     """纳指/标普这类标的长期存在场内溢价，5% 可能是常态也可能是异常，
@@ -18,16 +47,25 @@ def premium_history(code: str, days: int = Query(default=365, le=1825)) -> dict:
     analyses = {str(window): analyze_code(code, current, window)
                 for window in (30, 90, 180, 365)}
     nav_rows = [row for row in rows if row.get("unit_nav") is not None]
+    history = _with_nav_reference(rows)
+    reference_rows = [row for row in history if row["nav_reference"] is not None]
     return {
         "code": code,
-        "history": rows,
+        "history": history,
         "avg_pct": db.avg_premium(code, days=days),
         "anomaly": premium_monitor.premium_anomaly(code, current, days=days),
         "analysis": analyses["180"],
         "analysis_windows": analyses,
         "nav_history_count": len(nav_rows),
         "latest_unit_nav": nav_rows[-1]["unit_nav"] if nav_rows else None,
+        "latest_nav_reference": (
+            reference_rows[-1]["nav_reference"] if reference_rows else None
+        ),
+        "latest_nav_reference_type": (
+            reference_rows[-1]["nav_reference_type"] if reference_rows else None
+        ),
         "source_note": "溢价数据来源记录在每行的 source 字段，"
+                       "官方单位净值未公布时，当日图表使用实时IOPV作为参考净值；"
                        "异常时可先排查是否为数据源口径差异",
     }
 

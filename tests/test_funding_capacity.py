@@ -47,8 +47,9 @@ class FundingCapacityTests(unittest.TestCase):
         return funding_capacity.build_funding_status(
             period="2026-07", as_of=date(2026, 7, 23), history_months=1)
 
-    def test_confirmed_budget_calculates_static_coverage(self) -> None:
+    def test_active_plan_demand_calculates_static_coverage(self) -> None:
         self._cash(170_000)
+        self._plan("510300", 15_000)
         investment_budget.set_budget("2026-07", 15_000)
 
         result = self._status()
@@ -63,18 +64,21 @@ class FundingCapacityTests(unittest.TestCase):
             {
                 "future_income_included": False,
                 "assumption_type": "current_cash_only",
-                "description": "假设未来无新增入金，仅使用当前可投资现金覆盖投资预算",
+                "description": "假设未来无新增入金，仅使用当前可投资现金执行现有投资计划",
             },
         )
+        self.assertEqual(
+            result["cash_reserve"]["coverage_basis"],
+            "active_investment_plan",
+        )
 
-    def test_active_plan_is_not_coverage_fallback_without_budget(self) -> None:
+    def test_active_plan_drives_coverage_without_funding_plan(self) -> None:
         self._cash(170_000)
         self._plan("510300", 30_000)
 
         result = self._status()
 
-        self.assertIsNone(result["coverage_month"])
-        self.assertEqual(result["capacity_status"], "unconfigured")
+        self.assertEqual(result["coverage_month"], 4)
         self.assertEqual(result["plan_demand"]["monthly_amount"], 30_000)
 
     def test_paused_plan_is_not_in_demand(self) -> None:
@@ -87,28 +91,32 @@ class FundingCapacityTests(unittest.TestCase):
         self.assertEqual(result["monthly_amount"], 3_000)
         self.assertEqual(result["active_plan_count"], 1)
 
-    def test_budget_below_demand_is_scaled(self) -> None:
+    def test_planned_inflow_does_not_scale_investment_demand(self) -> None:
+        self._cash(70_000)
         self._plan("510300", 10_000)
         investment_budget.set_budget("2026-07", 5_000)
         self.assertEqual(
-            self._status()["plan_demand"]["plan_funding_status"], "scaled")
+            self._status()["plan_demand"]["plan_funding_status"], "cash_supported")
 
-    def test_budget_equal_to_demand_is_fully_funded(self) -> None:
+    def test_equal_planned_inflow_is_not_investment_funding_ratio(self) -> None:
+        self._cash(70_000)
         self._plan("510300", 10_000)
         investment_budget.set_budget("2026-07", 10_000)
         self.assertEqual(
             self._status()["plan_demand"]["plan_funding_status"],
-            "fully_funded",
+            "cash_supported",
         )
 
-    def test_budget_above_demand_is_surplus(self) -> None:
+    def test_larger_planned_inflow_is_not_investment_surplus(self) -> None:
+        self._cash(70_000)
         self._plan("510300", 10_000)
         investment_budget.set_budget("2026-07", 12_000)
         self.assertEqual(
-            self._status()["plan_demand"]["plan_funding_status"], "surplus")
+            self._status()["plan_demand"]["plan_funding_status"], "cash_supported")
 
     def test_cash_at_safety_floor_is_protected(self) -> None:
         self._cash(50_000)
+        self._plan("510300", 10_000)
         investment_budget.set_budget("2026-07", 10_000)
         self.assertEqual(
             self._status()["cash_reserve"]["cash_reserve_status"], "protected")
@@ -163,12 +171,13 @@ class FundingCapacityTests(unittest.TestCase):
         reserve = funding_capacity.build_cash_reserve(
             current_cash=165_941,
             min_cash=50_000,
-            confirmed_monthly_budget=15_000,
+            monthly_investment_demand=15_000,
             horizon_months=6,
         )
         projection = funding_capacity.build_asset_allocation_projection(
             reserve,
             {"configured": True, "planned_amount": 15_000},
+            monthly_investment_demand=15_000,
             current_stock_value=54_485,
         )
 
@@ -185,9 +194,15 @@ class FundingCapacityTests(unittest.TestCase):
         self.assertEqual(cash_only["cash_after_period"], 50_441)
         self.assertEqual(cash_only["investment_after_period"], 169_985)
         self.assertEqual(cash_only["total_assets"], 220_426)
+        self.assertEqual(cash_only["simulation_basis"], "cash_coverage")
+        self.assertEqual(continuous["months"], 6)
+        self.assertEqual(continuous["additional_investment"], 90_000)
+        self.assertEqual(continuous["planned_inflow"], 90_000)
         self.assertEqual(continuous["cash_after_period"], 165_941)
-        self.assertEqual(continuous["investment_after_period"], 169_985)
-        self.assertEqual(continuous["total_assets"], 335_926)
+        self.assertEqual(continuous["investment_after_period"], 144_485)
+        self.assertEqual(continuous["total_assets"], 310_426)
+        self.assertEqual(
+            continuous["simulation_basis"], "configured_horizon")
         self.assertFalse(cash_only["market_return_included"])
         self.assertFalse(continuous["market_return_included"])
         self.assertFalse(cash_only["future_income_included"])
@@ -197,16 +212,97 @@ class FundingCapacityTests(unittest.TestCase):
             cash_only["total_assets"],
         )
 
+    def test_larger_inflow_does_not_change_coverage_or_investment_demand(
+        self,
+    ) -> None:
+        reserve_15k = funding_capacity.build_cash_reserve(
+            current_cash=165_941,
+            min_cash=50_000,
+            monthly_investment_demand=20_000,
+            horizon_months=6,
+        )
+        reserve_20k = funding_capacity.build_cash_reserve(
+            current_cash=165_941,
+            min_cash=50_000,
+            monthly_investment_demand=20_000,
+            horizon_months=6,
+        )
+        projection_15k = funding_capacity.build_asset_allocation_projection(
+            reserve_15k,
+            {"configured": True, "planned_amount": 15_000},
+            monthly_investment_demand=20_000,
+            current_stock_value=54_485,
+        )
+        projection_20k = funding_capacity.build_asset_allocation_projection(
+            reserve_20k,
+            {"configured": True, "planned_amount": 20_000},
+            monthly_investment_demand=20_000,
+            current_stock_value=54_485,
+        )
+
+        self.assertEqual(reserve_15k["static_coverage_months"], 5.8)
+        self.assertEqual(reserve_20k["static_coverage_months"], 5.8)
+        self.assertEqual(
+            projection_15k["continuous_investment_simulation"][
+                "additional_investment"
+            ],
+            120_000,
+        )
+        self.assertEqual(
+            projection_20k["continuous_investment_simulation"][
+                "additional_investment"
+            ],
+            120_000,
+        )
+        self.assertEqual(
+            projection_15k["continuous_investment_simulation"]["planned_inflow"],
+            90_000,
+        )
+        self.assertEqual(
+            projection_20k["continuous_investment_simulation"]["planned_inflow"],
+            120_000,
+        )
+
+    def test_cash_coverage_shows_with_and_without_planned_inflow(self) -> None:
+        reserve = funding_capacity.build_cash_reserve(
+            current_cash=165_941,
+            min_cash=50_000,
+            monthly_investment_demand=37_750,
+            horizon_months=6,
+            planned_monthly_inflow=20_000,
+        )
+
+        self.assertEqual(reserve["coverage_without_inflow_months"], 3.1)
+        self.assertEqual(reserve["net_monthly_cash_use"], 17_750)
+        self.assertEqual(reserve["coverage_with_inflow_months"], 6.5)
+        self.assertEqual(reserve["cash_reserve_status"], "healthy")
+        self.assertEqual(
+            reserve["cash_reserve_status_without_inflow"], "attention")
+
+    def test_inflow_covering_demand_does_not_force_infinite_number(self) -> None:
+        reserve = funding_capacity.build_cash_reserve(
+            current_cash=165_941,
+            min_cash=50_000,
+            monthly_investment_demand=20_000,
+            horizon_months=6,
+            planned_monthly_inflow=25_000,
+        )
+
+        self.assertTrue(reserve["planned_inflow_covers_demand"])
+        self.assertIsNone(reserve["coverage_with_inflow_months"])
+        self.assertEqual(reserve["net_monthly_cash_use"], 0)
+
     def test_projection_is_none_without_budget(self) -> None:
         reserve = funding_capacity.build_cash_reserve(
             current_cash=165_941,
             min_cash=50_000,
-            confirmed_monthly_budget=None,
+            monthly_investment_demand=None,
             horizon_months=6,
         )
         self.assertIsNone(funding_capacity.build_asset_allocation_projection(
             reserve,
             {"configured": False, "planned_amount": None},
+            monthly_investment_demand=0,
             current_stock_value=54_485,
         ))
 
@@ -214,12 +310,13 @@ class FundingCapacityTests(unittest.TestCase):
         reserve = funding_capacity.build_cash_reserve(
             current_cash=165_941,
             min_cash=50_000,
-            confirmed_monthly_budget=15_000,
+            monthly_investment_demand=15_000,
             horizon_months=6,
         )
         projection = funding_capacity.build_asset_allocation_projection(
             reserve,
             {"configured": True, "planned_amount": 15_000},
+            monthly_investment_demand=15_000,
             current_stock_value=0,
         )
         self.assertEqual(
@@ -233,12 +330,13 @@ class FundingCapacityTests(unittest.TestCase):
         reserve = funding_capacity.build_cash_reserve(
             current_cash=165_941,
             min_cash=50_000,
-            confirmed_monthly_budget=0,
+            monthly_investment_demand=0,
             horizon_months=6,
         )
         self.assertIsNone(funding_capacity.build_asset_allocation_projection(
             reserve,
             {"configured": True, "planned_amount": 0},
+            monthly_investment_demand=0,
             current_stock_value=54_485,
         ))
 

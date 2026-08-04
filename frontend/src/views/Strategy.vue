@@ -69,7 +69,7 @@ async function load() {
   }
 }
 
-/* 月度投资预算：由用户确认，系统只给历史能力参考。 */
+/* 投资账户月度入金计划；不是ETF买入预算。 */
 const budgetForm = reactive({
   period: currentPeriod, planned_amount: 0, status: 'active', note: '',
 })
@@ -78,7 +78,7 @@ async function saveBudget() {
   submitting.value = true
   try {
     await api.setInvestmentBudget({ ...budgetForm })
-    ElMessage.success(`${budgetForm.period} 投资预算已保存`)
+    ElMessage.success(`${budgetForm.period} 入金计划已保存`)
     await load()
   } finally {
     submitting.value = false
@@ -172,18 +172,18 @@ onMounted(load)
     <el-card shadow="never" class="mb16">
       <template #header>
         <div>
-          <b>本月投资预算</b>
-          <span class="muted">　你确认本月准备投入多少，系统只负责分配和复盘</span>
+          <b>投资账户入金计划</b>
+          <span class="muted">　你计划本月向证券账户补充多少资金</span>
         </div>
       </template>
       <el-row :gutter="20">
         <el-col :span="12">
           <el-form :model="budgetForm" label-width="100px">
-            <el-form-item label="预算周期">
+            <el-form-item label="入金月份">
               <el-date-picker v-model="budgetForm.period" type="month"
                               value-format="YYYY-MM" style="width: 100%" />
             </el-form-item>
-            <el-form-item label="计划投入">
+            <el-form-item label="计划入金">
               <el-input-number v-model="budgetForm.planned_amount" :min="0" :step="1000"
                                style="width: 100%" />
             </el-form-item>
@@ -197,27 +197,27 @@ onMounted(load)
               <el-input v-model="budgetForm.note" placeholder="例如：本月收入变化，主动降低投入" />
             </el-form-item>
           </el-form>
-          <el-button type="primary" :loading="submitting" @click="saveBudget">保存预算</el-button>
+          <el-button type="primary" :loading="submitting" @click="saveBudget">保存入金计划</el-button>
         </el-col>
         <el-col :span="12">
           <el-descriptions :column="1" border>
-            <el-descriptions-item label="过去6个月平均实际投入">
-              {{ money(investmentBudget?.funding_capacity?.average_monthly_capacity ?? 0) }}
+            <el-descriptions-item label="过去6个月平均计划类投资">
+              {{ money(investmentBudget?.funding_capacity?.average_actual_investment ?? 0) }}
             </el-descriptions-item>
-            <el-descriptions-item label="历史投入参考范围">
+            <el-descriptions-item label="历史计划类投资范围">
               {{ money(investmentBudget?.funding_capacity?.suggested_budget_min ?? 0) }}
               ～ {{ money(investmentBudget?.funding_capacity?.suggested_budget_max ?? 0) }}
             </el-descriptions-item>
             <el-descriptions-item label="当前可投资现金">
               {{ money(investmentBudget?.funding_capacity?.available_cash ?? 0) }}
             </el-descriptions-item>
-            <el-descriptions-item label="本月实际预算投入">
+            <el-descriptions-item label="本月实际外部入金">
               {{ money(investmentBudget?.budget?.actual_amount ?? 0) }}
             </el-descriptions-item>
           </el-descriptions>
           <div class="disclaimer" style="margin-top: 12px">
-            历史区间只提供事实参考，系统不会自动替你确定预算，也不会因为预算低于原计划
-            就判定“没有纪律”。预算修改只影响尚未生成的建议，不倒改历史执行快照。
+            入金计划表示向投资账户补充的资金，不是ETF买入上限，也不会缩减定投建议。
+            实际入金来自账户资金流水中的入金、收入和转入记录。
           </div>
         </el-col>
       </el-row>

@@ -36,7 +36,7 @@ from monitor.database.sqlite import (  # noqa: F401
     # 价格历史 / 多周期指标 / 溢价历史
     record_price, get_price_on_or_before,
     upsert_range_metric, get_range_metrics,
-    record_premium, get_premium_history, avg_premium,
+    record_premium, upsert_unit_nav, get_premium_history, avg_premium,
     get_premium_thresholds, set_premium_thresholds,
     upsert_overnight_reference, get_overnight_reference,
     # daily_position_report / market_state_daily

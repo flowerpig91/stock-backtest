@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from monitor.scan import _asset_signal, _format_companion_message
 
@@ -37,7 +38,10 @@ class ScanNotificationTest(unittest.TestCase):
 
         self.assertEqual(signal["notify_level"], "INFO")
 
-    def test_companion_message_puts_action_before_detailed_metrics(self):
+    @patch("monitor.database.get_premium_history", return_value=[{
+        "date": "2026-07-23", "unit_nav": 1.9744,
+    }])
+    def test_companion_message_puts_action_before_detailed_metrics(self, _history):
         opportunity = {
             "level": 2,
             "level_key": "opportunity_2",
@@ -53,8 +57,16 @@ class ScanNotificationTest(unittest.TestCase):
             "action": "价格存在机会，但溢价风险较高；暂停场内增强，仅保留基础定投或等待",
         }
         signal = {
-            "type": "asset", "name": "纳指100ETF", "reason": "完整指标",
+            "type": "asset", "code": "513100", "name": "纳指100ETF",
+            "reason": "完整指标",
             "opportunity": opportunity,
+            "snapshot": {
+                "price": 2.133, "iopv": 1.9642, "change_pct": 0.56,
+            },
+            "range_metrics": [
+                {"range_type": key, "high": 2.577, "pct_from_high": -17.3}
+                for key in ("60d", "120d", "250d", "52w")
+            ],
         }
         message = _format_companion_message({
             "as_of": "2026-07-23",
@@ -68,6 +80,9 @@ class ScanNotificationTest(unittest.TestCase):
         self.assertIn("建议：保持基础定投，暂停增强", message)
         self.assertIn("📊 当前状态", message)
         self.assertIn("重点关注：纳指100ETF溢价风险", message)
+        self.assertIn("最新价 2.133｜涨跌 +0.56%｜溢价 8.54%", message)
+        self.assertIn("单位净值：1.9744（2026-07-23）", message)
+        self.assertIn("距60日高点 -17.3%｜高点价格 2.577", message)
         self.assertLess(message.index("建议："), message.index("距52周高点约"))
         self.assertLess(message.index("💡 为什么"), message.index("🔎 详细依据"))
 

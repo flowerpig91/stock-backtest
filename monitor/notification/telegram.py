@@ -38,6 +38,10 @@ def send(text: str, parse_mode: str | None = None) -> bool:
             return True
         logger.error("Telegram 返回异常：%s %s", resp.status_code, resp.text[:200])
         return False
-    except Exception:  # noqa: BLE001
-        logger.exception("Telegram 发送失败；国内网络请确认代理可访问 api.telegram.org")
+    except Exception as exc:  # noqa: BLE001
+        # 网络不可达通常是代理未启动或规则不通，无需为每个标的打印整段堆栈。
+        logger.error(
+            "Telegram 发送失败（%s）：%s；国内网络请确认代理可访问 api.telegram.org",
+            type(exc).__name__, exc,
+        )
         return False

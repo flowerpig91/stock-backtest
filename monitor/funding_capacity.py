@@ -46,24 +46,28 @@ def build_funding_status(
     cash_plan = db.get_cash_plan() or {}
     current_cash = _cash_on_or_before(target_date)
     monthly_budget = investment_budget.monthly_budget_status(period)
+    demand = budget_allocator.monthly_base_demand(period)
+    monthly_investment_demand = float(demand.get("total") or 0.0)
     cash_reserve = build_cash_reserve(
         current_cash=current_cash,
         min_cash=float(cash_plan.get("min_cash") or 0.0),
-        confirmed_monthly_budget=(
-            monthly_budget["planned_amount"]
-            if monthly_budget["configured"] else None
-        ),
+        monthly_investment_demand=monthly_investment_demand,
         horizon_months=max(1, int(cash_plan.get("emergency_months") or 6)),
+        planned_monthly_inflow=(
+            float(monthly_budget.get("planned_amount") or 0.0)
+            if monthly_budget.get("configured") else 0.0),
     )
     current_stock_value = _current_stock_value(target_date)
     cash_reserve["asset_allocation_projection"] = (
         build_asset_allocation_projection(
         cash_reserve=cash_reserve,
-        monthly_budget=monthly_budget,
+        monthly_funding_plan=monthly_budget,
+        monthly_investment_demand=monthly_investment_demand,
         current_stock_value=current_stock_value,
         )
     )
-    plan_demand = budget_allocator.plan_demand_status(period, monthly_budget)
+    plan_demand = budget_allocator.plan_demand_status(
+        period, monthly_budget, available_cash=cash_reserve["available_cash"])
     historical = build_historical_reference(
         months=history_months, as_of=target_date)
     return {
@@ -84,21 +88,33 @@ def build_funding_status(
 def build_cash_reserve(
     current_cash: float,
     min_cash: float,
-    confirmed_monthly_budget: float | None,
+    monthly_investment_demand: float | None,
     horizon_months: int,
+    planned_monthly_inflow: float = 0.0,
 ) -> dict:
     available = round(max(0.0, current_cash - min_cash), 2)
     valid_budget = (
-        confirmed_monthly_budget is not None
-        and float(confirmed_monthly_budget) > 0
+        monthly_investment_demand is not None
+        and float(monthly_investment_demand) > 0
     )
     coverage = (
-        round(available / float(confirmed_monthly_budget), 1)
+        round(available / float(monthly_investment_demand), 1)
         if valid_budget else None
     )
+    planned_inflow = max(0.0, float(planned_monthly_inflow or 0.0))
+    net_monthly_use = (
+        max(0.0, float(monthly_investment_demand) - planned_inflow)
+        if valid_budget else None
+    )
+    coverage_with_inflow = (
+        round(available / net_monthly_use, 1)
+        if net_monthly_use is not None and net_monthly_use > 0 else None
+    )
+    inflow_covers_demand = bool(
+        valid_budget and planned_inflow > 0 and net_monthly_use == 0)
     if not valid_budget:
-        status, label = "unconfigured", "尚未配置有效月度预算"
-        description = "配置月度预算后可计算静态现金覆盖期。"
+        status, label = "unconfigured", "尚未配置有效投资计划"
+        description = "启用投资计划后可计算静态现金覆盖期。"
     elif available <= 0:
         status, label = "protected", "已达到现金安全垫"
         description = "当前没有可用于投资的安全垫以上现金。"
@@ -106,29 +122,55 @@ def build_cash_reserve(
         status, label = "healthy", "当前现金储备充足"
         description = (
             f"当前可投资现金 {available:,.0f} 元，若未来没有新增入金，"
-            f"仅按已确认预算每月 {confirmed_monthly_budget:,.0f} 元投入，"
+            f"仅按当前投资计划每月约 {monthly_investment_demand:,.0f} 元投入，"
             f"可维持约 {coverage:g} 个月。"
         )
     elif coverage >= horizon_months / 2:
         status, label = "attention", "静态覆盖期需要关注"
         description = (
             f"当前可投资现金 {available:,.0f} 元，若未来没有新增入金，"
-            f"仅按已确认预算每月 {confirmed_monthly_budget:,.0f} 元投入，"
+            f"仅按当前投资计划每月约 {monthly_investment_demand:,.0f} 元投入，"
             f"可维持约 {coverage:g} 个月。"
         )
     else:
         status, label = "tight", "可投资现金偏紧"
         description = (
             f"当前可投资现金 {available:,.0f} 元，若未来没有新增入金，"
-            f"仅按已确认预算每月 {confirmed_monthly_budget:,.0f} 元投入，"
+            f"仅按当前投资计划每月约 {monthly_investment_demand:,.0f} 元投入，"
             f"可维持约 {coverage:g} 个月。"
         )
+    status_without_inflow = status
+    if valid_budget and planned_inflow > 0 and available > 0:
+        if inflow_covers_demand or (
+            coverage_with_inflow is not None
+            and coverage_with_inflow >= horizon_months
+        ):
+            status, label = "healthy", "计入计划入金后现金可覆盖"
+        elif (
+            coverage_with_inflow is not None
+            and coverage_with_inflow >= horizon_months / 2
+        ):
+            status, label = "attention", "计入计划入金后仍需关注"
+        else:
+            status, label = "tight", "计入计划入金后仍偏紧"
     return {
         "current_cash": round(float(current_cash), 2),
         "min_cash": round(float(min_cash), 2),
         "available_cash": available,
         "static_coverage_months": coverage,
-        "coverage_basis": "investment_budget",
+        "coverage_without_inflow_months": coverage,
+        "planned_monthly_inflow": round(planned_inflow, 2),
+        "net_monthly_cash_use": (
+            round(net_monthly_use, 2) if net_monthly_use is not None else None),
+        "coverage_with_inflow_months": coverage_with_inflow,
+        "planned_inflow_covers_demand": inflow_covers_demand,
+        "cash_reserve_status_without_inflow": status_without_inflow,
+        "cash_reserve_status_with_inflow": (
+            status if planned_inflow > 0 else None),
+        "monthly_investment_demand": (
+            round(float(monthly_investment_demand), 2)
+            if valid_budget else None),
+        "coverage_basis": "active_investment_plan",
         "future_income_included": False,
         "horizon_months": horizon_months,
         "cash_reserve_status": status,
@@ -138,7 +180,7 @@ def build_cash_reserve(
             "future_income_included": False,
             "assumption_type": "current_cash_only",
             "description": (
-                "假设未来无新增入金，仅使用当前可投资现金覆盖投资预算"
+                "假设未来无新增入金，仅使用当前可投资现金执行现有投资计划"
             ),
         },
     }
@@ -146,28 +188,46 @@ def build_cash_reserve(
 
 def build_asset_allocation_projection(
     cash_reserve: dict,
-    monthly_budget: dict,
+    monthly_funding_plan: dict,
+    monthly_investment_demand: float,
     current_stock_value: float,
 ) -> dict | None:
     """模拟现金向投资资产转换后的配置结构，不预测财富增长。"""
     months = cash_reserve.get("static_coverage_months")
-    budget = monthly_budget.get("planned_amount")
+    investment_demand = float(monthly_investment_demand or 0.0)
     if (
         months is None
-        or not monthly_budget.get("configured")
-        or budget is None
-        or float(budget) <= 0
+        or investment_demand <= 0
     ):
         return None
+    planned_inflow = (
+        float(monthly_funding_plan.get("planned_amount") or 0.0)
+        if monthly_funding_plan.get("configured") else 0.0
+    )
 
-    additional = round(float(budget) * float(months), 2)
+    # 现金压力测试的周期由现金本身决定；因此预算提高时，覆盖月份会缩短，
+    # 二者乘积始终接近可投资现金，这是正确的“现金耗尽路径”。
+    cash_only_additional = round(investment_demand * float(months), 2)
+    # 持续投入模拟必须使用固定观察周期，否则复用覆盖月份会造成
+    # budget × (available_cash / budget) 恒等于 available_cash，
+    # 看起来无论预算如何变化，新增投资都不变。
+    continuous_months = max(
+        1.0, float(cash_reserve.get("horizon_months") or 6))
+    continuous_additional = round(investment_demand * continuous_months, 2)
+    continuous_inflow = round(planned_inflow * continuous_months, 2)
     current_cash = round(float(cash_reserve.get("current_cash") or 0.0), 2)
     min_cash = round(float(cash_reserve.get("min_cash") or 0.0), 2)
     current_investment = round(float(current_stock_value), 2)
-    cash_only_cash = round(max(min_cash, current_cash - additional), 2)
-    investment_after = round(current_investment + additional, 2)
-    cash_only_total = round(cash_only_cash + investment_after, 2)
-    continuous_total = round(current_cash + investment_after, 2)
+    cash_only_cash = round(
+        max(min_cash, current_cash - cash_only_additional), 2)
+    cash_only_investment = round(
+        current_investment + cash_only_additional, 2)
+    cash_only_total = round(cash_only_cash + cash_only_investment, 2)
+    continuous_investment = round(
+        current_investment + continuous_additional, 2)
+    continuous_cash = round(max(
+        0.0, current_cash + continuous_inflow - continuous_additional), 2)
+    continuous_total = round(continuous_cash + continuous_investment, 2)
     return {
         "current_assets": {
             "cash": current_cash,
@@ -177,27 +237,34 @@ def build_asset_allocation_projection(
         "cash_only_simulation": {
             "enabled": True,
             "months": float(months),
-            "monthly_budget": round(float(budget), 2),
-            "additional_investment": additional,
+            "monthly_investment_demand": round(investment_demand, 2),
+            "additional_investment": cash_only_additional,
             "cash_after_period": cash_only_cash,
-            "investment_after_period": investment_after,
+            "investment_after_period": cash_only_investment,
             "total_assets": cash_only_total,
+            "simulation_basis": "cash_coverage",
             "market_return_included": False,
             "future_income_included": False,
             "assumption": "仅使用当前现金投入，未考虑未来新增资金",
         },
         "continuous_investment_simulation": {
             "enabled": True,
-            "months": float(months),
-            "monthly_budget": round(float(budget), 2),
-            "additional_investment": additional,
-            "cash_after_period": current_cash,
-            "investment_after_period": investment_after,
+            "months": continuous_months,
+            "monthly_inflow_plan": round(planned_inflow, 2),
+            "monthly_investment_demand": round(investment_demand, 2),
+            "planned_inflow": continuous_inflow,
+            "additional_investment": continuous_additional,
+            "net_monthly_cash_change": round(
+                planned_inflow - investment_demand, 2),
+            "cash_after_period": continuous_cash,
+            "investment_after_period": continuous_investment,
             "total_assets": continuous_total,
+            "simulation_basis": "configured_horizon",
             "market_return_included": False,
             "future_income_included": False,
             "assumption": (
-                "假设未来每月投入资金持续可获得，未考虑市场收益"
+                f"按固定 {continuous_months:g} 个月观察期，"
+                "同时模拟计划入金与现有投资计划，未考虑市场收益"
             ),
         },
         "description": "按当前预算模拟资产配置变化，不代表未来收益",

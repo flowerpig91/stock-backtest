@@ -2,14 +2,14 @@
 统一通知接口
 
     send_notification(message, level="INFO")
-    filter_notifiable(signals) / mark_sent(signals)   # 24小时降噪
+    filter_notifiable(signals) / mark_sent(signals)   # 自然日降噪
 
 level ∈ {INFO, WARNING, CRITICAL}。低于 config.NOTIFY_MIN_LEVEL 的不推送（默认只推
 WARNING 及以上），日常不打扰。当前渠道只有 Telegram；未来加渠道只需在这里扩展，
 调用方不变。
 
-降噪规则：同一 (code, signal_type) 组合 24 小时内只推一次——不这样做的话，
-一个持续几天的溢价异常会天天推同一件事，一个月后用户就会关掉通知。
+降噪规则：同一 (code, signal_type) 组合每天上午、下午各允许推送一次。同一时段
+重复扫描不打扰，但10:00的上午播报不会阻止14:30的下午播报。
 被降噪掉的信号仍然正常落 signal_history（网页看得到），只是不重复打扰手机。
 调用方（scan.py）负责先用 filter_notifiable() 过滤，发送成功后调 mark_sent()。
 
@@ -19,7 +19,7 @@ WARNING 及以上），日常不打扰。当前渠道只有 Telegram；未来加
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from monitor import config
 from monitor.notification import telegram
@@ -27,21 +27,22 @@ from monitor.notification import telegram
 logger = logging.getLogger(__name__)
 
 _LEVELS = {"INFO": 0, "WARNING": 1, "CRITICAL": 2}
-_DEDUP_WINDOW = timedelta(hours=24)
-
-
 def filter_notifiable(signals: list[dict]) -> list[dict]:
-    """过滤掉 24 小时内已经推送过的 (code, signal_type) 组合，返回还需要推送的子集。"""
+    """过滤当前上午/下午时段已经推送过的标的。"""
     from monitor import database as db
 
-    now = datetime.now()
+    today = datetime.now().strftime("%Y-%m-%d")
+    slot = current_delivery_slot()
     out = []
     for s in signals:
-        code, stype = str(s.get("code")), s.get("type")
+        code = str(s.get("code"))
+        stype = f"{s.get('type')}@{slot}"
         last = db.get_last_send_time(code, stype)
         if last:
             try:
-                if now - datetime.strptime(last, "%Y-%m-%d %H:%M:%S") < _DEDUP_WINDOW:
+                if datetime.strptime(last, "%Y-%m-%d %H:%M:%S").strftime(
+                    "%Y-%m-%d"
+                ) == today:
                     continue
             except ValueError:
                 pass  # 时间格式异常时不降噪，宁可多推一次也不漏推
@@ -53,8 +54,15 @@ def mark_sent(signals: list[dict]) -> None:
     """推送成功后调用，刷新这批信号的降噪时间戳。"""
     from monitor import database as db
 
+    slot = current_delivery_slot()
     for s in signals:
-        db.touch_notification_log(str(s.get("code")), s.get("type"))
+        db.touch_notification_log(
+            str(s.get("code")), f"{s.get('type')}@{slot}")
+
+
+def current_delivery_slot() -> str:
+    """定时扫描10:30归上午、15:10归下午；其他时间按12点划分。"""
+    return "am" if datetime.now().hour < 12 else "pm"
 
 
 def send_notification(message: str, level: str = "INFO") -> bool:

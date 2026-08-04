@@ -256,7 +256,7 @@ class FundingAllocationTests(unittest.TestCase):
         status = _funding_status(
             period="2026-07", as_of=date(2026, 7, 23))
 
-        self.assertEqual(status["monthly_budget"]["actual_amount"], 3500)
+        self.assertEqual(status["monthly_budget"]["actual_amount"], 10_000)
 
     def test_today_plan_uses_real_execution_status(self) -> None:
         with sqlite.get_conn() as conn:

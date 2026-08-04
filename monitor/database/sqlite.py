@@ -991,6 +991,20 @@ def record_premium(date: str, code: str, market_price, iopv, premium_pct,
         _update_premium_stats(conn, date, code)
 
 
+def upsert_unit_nav(date: str, code: str, unit_nav: float,
+                    source: str = "akshare_unit_nav") -> None:
+    """增量补充官方单位净值，不覆盖同日已记录的场内价、IOPV和溢价。"""
+    now = _now()
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO premium_history(date,code,unit_nav,source,data_status,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?)"
+            " ON CONFLICT(code,date) DO UPDATE SET unit_nav=excluded.unit_nav,"
+            " updated_at=excluded.updated_at",
+            (date, code, unit_nav, source, "ok", now, now),
+        )
+
+
 def _update_premium_stats(conn, date: str, code: str) -> None:
     """保存该日期向前180天的统计快照，历史回补时也能形成当时可见的滚动统计。"""
     rows = conn.execute(

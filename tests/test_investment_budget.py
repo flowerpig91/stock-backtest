@@ -59,7 +59,7 @@ class InvestmentBudgetTests(unittest.TestCase):
             "capacity_status": "healthy",
         }
 
-    def test_budget_below_monthly_demand_scales_all_etfs(self) -> None:
+    def test_planned_inflow_does_not_scale_etf_suggestions(self) -> None:
         for code, amount in (("510300", 3000), ("513650", 3500), ("513050", 2000)):
             self._plan(code, amount)
         executions = [
@@ -80,16 +80,11 @@ class InvestmentBudgetTests(unittest.TestCase):
             self._capacity(),
             budget_context=context,
         )
-        by_code = {row["code"]: row for row in rows}
+        self.assertIsNone(context)
+        self.assertEqual(sum(row["suggested_amount"] for row in rows), 8500)
+        self.assertTrue(all(row["budget_id"] is None for row in rows))
 
-        self.assertEqual(context["base_demand"], 8500)
-        self.assertEqual(sum(row["suggested_amount"] for row in rows), 5000)
-        self.assertEqual(by_code["510300"]["suggested_amount"], 1764.71)
-        self.assertEqual(by_code["513650"]["suggested_amount"], 2058.82)
-        self.assertEqual(by_code["513050"]["suggested_amount"], 1176.47)
-        self.assertTrue(all(row["budget_id"] == budget["id"] for row in rows))
-
-    def test_all_suggestions_never_exceed_budget(self) -> None:
+    def test_etf_suggestions_are_not_capped_by_planned_inflow(self) -> None:
         self._plan("510300", 3000)
         self._plan("513650", 3500)
         first = self._execution("510300", 3000)
@@ -109,9 +104,8 @@ class InvestmentBudgetTests(unittest.TestCase):
         with sqlite.get_conn() as conn:
             total = conn.execute(
                 "SELECT SUM(suggested_amount) FROM plan_execution"
-                " WHERE budget_id=?", (budget["id"],)
             ).fetchone()[0]
-        self.assertLessEqual(total, 4000)
+        self.assertEqual(total, 13_000)
 
     def test_budget_change_does_not_rewrite_frozen_execution(self) -> None:
         self._plan("510300", 3000)
@@ -129,11 +123,11 @@ class InvestmentBudgetTests(unittest.TestCase):
             [{"execution_id": execution["id"], "rule_suggested_amount": 10_000}],
             self._capacity(), budget_context=new_context)[0]
 
-        self.assertEqual(first["suggested_amount"], 2000)
-        self.assertEqual(second["suggested_amount"], 2000)
+        self.assertEqual(first["suggested_amount"], 3000)
+        self.assertEqual(second["suggested_amount"], 3000)
         self.assertEqual(first["advice_generated_at"], second["advice_generated_at"])
 
-    def test_actual_only_counts_budget_plan_trades(self) -> None:
+    def test_actual_amount_counts_external_inflow_not_trades(self) -> None:
         self._plan("510300", 3000)
         execution = self._execution("510300", 3000)
         budget = investment_budget.set_budget("2026-07", 5000)
@@ -151,12 +145,12 @@ class InvestmentBudgetTests(unittest.TestCase):
 
         summary = investment_budget.budget_summary("2026-07")
 
-        self.assertEqual(summary["actual_amount"], 2500)
+        self.assertEqual(summary["actual_amount"], 20_000)
         self.assertEqual(summary["base_actual_amount"], 2500)
         self.assertEqual(summary["enhanced_actual_amount"], 0)
-        self.assertEqual(summary["remaining_amount"], 2500)
+        self.assertEqual(summary["remaining_amount"], 0)
 
-    def test_monthly_review_budget_matches_execution(self) -> None:
+    def test_monthly_review_funding_plan_matches_external_inflow(self) -> None:
         self._plan("510300", 3000)
         execution = self._execution("510300", 3000)
         budget = investment_budget.set_budget("2026-07", 5000)
@@ -172,7 +166,7 @@ class InvestmentBudgetTests(unittest.TestCase):
         review = monthly_review.build_monthly_review(2026, 7)
 
         self.assertEqual(review["investment_budget"]["planned_amount"], 5000)
-        self.assertEqual(review["investment_budget"]["actual_amount"], 3000)
+        self.assertEqual(review["investment_budget"]["actual_amount"], 10_000)
         self.assertEqual(review["investment_budget"]["enhanced_actual_amount"], 3000)
 
     def test_cash_is_still_a_hard_limit(self) -> None:
@@ -211,7 +205,7 @@ class InvestmentBudgetTests(unittest.TestCase):
         self.assertEqual(result["average_monthly_capacity"], 3000)
         self.assertEqual(result["investment_trend"][0]["actual_investment"], 3000)
 
-    def test_confirmed_budget_drives_coverage_and_keeps_safety_cash(self) -> None:
+    def test_active_plan_demand_drives_coverage_and_keeps_safety_cash(self) -> None:
         self._plan("510300", 30_000)
         sqlite.set_cash_plan(
             min_cash=50_000, monthly_invest_amount=0, emergency_months=6)
@@ -222,11 +216,13 @@ class InvestmentBudgetTests(unittest.TestCase):
             period="2026-07", as_of=date(2026, 7, 23))
         reserve = result["cash_reserve"]
 
-        self.assertEqual(reserve["coverage_basis"], "investment_budget")
+        self.assertEqual(reserve["coverage_basis"], "active_investment_plan")
         self.assertEqual(result["monthly_budget"]["planned_amount"], 15_000)
         self.assertEqual(reserve["available_cash"], 120_000)
-        self.assertEqual(reserve["static_coverage_months"], 8)
+        self.assertEqual(reserve["static_coverage_months"], 4)
         self.assertEqual(reserve["cash_reserve_status"], "healthy")
+        self.assertEqual(
+            reserve["cash_reserve_status_without_inflow"], "attention")
         self.assertIn("未来没有新增入金", reserve["description"])
 
 

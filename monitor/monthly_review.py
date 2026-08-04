@@ -399,7 +399,7 @@ def format_monthly_review(r: dict) -> str:
         L.append(
             f"  静态现金覆盖约 {coverage:g} 个月"
             f"（{reserve.get('label', capacity.get('label', '—'))}，"
-            "按已确认预算计算，未计未来收入）"
+            "按active投资计划月需求计算，未计未来入金）"
         )
     L.append("")
 

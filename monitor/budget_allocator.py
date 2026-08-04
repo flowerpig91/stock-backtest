@@ -32,44 +32,45 @@ def monthly_base_demand(period: str) -> dict:
     return {"period": period, "total": round(total, 2), "items": items}
 
 
-def plan_demand_status(period: str, monthly_budget: dict) -> dict:
-    """描述预算与 active 计划理论需求的关系，不参与预算分配计算。"""
+def plan_demand_status(
+    period: str,
+    monthly_budget: dict,
+    available_cash: float | None = None,
+) -> dict:
+    """描述 active 投资计划需求及现有现金覆盖，不拿入金计划充当投资上限。"""
     demand = monthly_base_demand(period)
     monthly_amount = float(demand["total"] or 0.0)
-    configured = bool(monthly_budget.get("configured"))
-    budget_amount = (
+    funding_plan_configured = bool(monthly_budget.get("configured"))
+    planned_inflow = (
         float(monthly_budget.get("planned_amount") or 0.0)
-        if configured else None
+        if funding_plan_configured else None
     )
+    available = max(0.0, float(available_cash or 0.0))
     execution_count = sum(
         int(item.get("execution_count") or 0) for item in demand["items"])
 
-    if not configured:
-        status, allocation_mode = "unconfigured", "unconfigured"
-    elif monthly_amount <= 0:
+    if monthly_amount <= 0:
         status, allocation_mode = "no_active_plan", "no_active_plan"
-    elif budget_amount < monthly_amount:
-        status, allocation_mode = "scaled", "proportional_reduction"
-    elif abs(budget_amount - monthly_amount) < 0.01:
-        status, allocation_mode = "fully_funded", "base_fully_funded"
+    elif available >= monthly_amount:
+        status, allocation_mode = "cash_supported", "cash_capacity_only"
     else:
-        status, allocation_mode = "surplus", "base_plus_enhancement"
+        status, allocation_mode = "cash_attention", "cash_capacity_only"
 
     return {
         "period": period,
         "monthly_amount": round(monthly_amount, 2),
         "active_plan_count": len(demand["items"]),
         "execution_count": execution_count,
-        "budget_amount": (
-            round(budget_amount, 2) if budget_amount is not None else None
+        "budget_amount": (  # Deprecated: now means planned external inflow.
+            round(planned_inflow, 2) if planned_inflow is not None else None
         ),
-        "budget_gap": (
-            round(budget_amount - monthly_amount, 2)
-            if budget_amount is not None else None
-        ),
+        "planned_inflow_amount": (
+            round(planned_inflow, 2) if planned_inflow is not None else None),
+        "available_cash": round(available, 2),
+        "budget_gap": None,
         "funding_ratio": (
-            round(budget_amount / monthly_amount, 4)
-            if budget_amount is not None and monthly_amount > 0 else None
+            round(available / monthly_amount, 4)
+            if monthly_amount > 0 else None
         ),
         "plan_funding_status": status,
         "allocation_mode": allocation_mode,
@@ -78,31 +79,8 @@ def plan_demand_status(period: str, monthly_budget: dict) -> dict:
 
 
 def build_context(period: str, budget: dict | None) -> dict | None:
-    if budget is None or budget.get("status") != "active":
-        return None
-    demand = monthly_base_demand(period)
-    planned = max(0.0, float(budget.get("planned_amount") or 0.0))
-    actual = max(0.0, float(budget.get("actual_amount") or 0.0))
-    base_total = float(demand["total"] or 0.0)
-    base_ratio = min(1.0, planned / base_total) if base_total > 0 else 0.0
-    with db.get_conn() as conn:
-        committed = float(conn.execute(
-            "SELECT COALESCE(SUM(suggested_amount),0) FROM plan_execution"
-            " WHERE budget_id=? AND advice_generated_at IS NOT NULL",
-            (budget["id"],),
-        ).fetchone()[0] or 0.0)
-    return {
-        "budget_id": budget["id"],
-        "period": period,
-        "planned_amount": planned,
-        "base_demand": base_total,
-        "base_ratio": round(base_ratio, 8),
-        "enhance_budget": round(max(0.0, planned - base_total), 2),
-        "committed_amount": round(committed, 2),
-        "actual_amount": round(actual, 2),
-        "remaining_budget": round(
-            max(0.0, planned - max(committed, actual)), 2),
-    }
+    """兼容旧调用；入金计划不再生成 ETF 建议金额上限。"""
+    return None
 
 
 def cap_decisions(decisions: list[dict], context: dict | None) -> list[dict]:

@@ -227,7 +227,6 @@ def _freeze_today_advice(
 ) -> None:
     """把今日全部计划作为一个批次分配现金，并首次固化到执行实例。"""
     from monitor import plan_execution_service as execution_service
-    from monitor import budget_allocator
 
     today = _date.today().isoformat()
     executions = execution_service.generate_execution_instances(today, today)
@@ -252,13 +251,12 @@ def _freeze_today_advice(
             "action": item.get("action") or "base",
             "advice_reason": item.get("explanation") or "",
         })
-    budget_context = budget_allocator.build_context(today[:7], budget)
     frozen = execution_service.freeze_advice_batch(decisions, {
         "available_cash": capacity.get("available_cash") or 0.0,
         "min_cash": capacity.get("min_cash") or 0.0,
         "coverage_month": capacity.get("coverage_month"),
         "capacity_status": capacity.get("capacity_status") or "unconfigured",
-    }, budget_context=budget_context)
+    }, budget_context=None)
     frozen_by_code = {row["code"]: row for row in frozen}
     boosted_count = 0
     for item in guide.get("items", []):

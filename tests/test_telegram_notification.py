@@ -62,6 +62,44 @@ class TelegramNotificationTests(unittest.TestCase):
         self.assertFalse(service.send_notification("普通信息", level="INFO"))
         send.assert_not_called()
 
+    @patch("monitor.database.get_last_send_time",
+           return_value="2026-07-23 14:30:00")
+    @patch("monitor.notification.service.current_delivery_slot", return_value="am")
+    @patch("monitor.notification.service.datetime")
+    def test_yesterday_afternoon_does_not_hide_today_morning_signal(
+        self, clock, _slot, _last_send,
+    ):
+        clock.now.return_value.strftime.return_value = "2026-07-24"
+        clock.strptime.side_effect = __import__("datetime").datetime.strptime
+        signals = [{"code": "510300", "type": "asset"}]
+
+        self.assertEqual(service.filter_notifiable(signals), signals)
+
+    @patch("monitor.database.get_last_send_time",
+           return_value="2026-07-24 10:00:00")
+    @patch("monitor.notification.service.current_delivery_slot", return_value="am")
+    @patch("monitor.notification.service.datetime")
+    def test_same_day_second_scan_is_suppressed(
+        self, clock, _slot, _last_send,
+    ):
+        clock.now.return_value.strftime.return_value = "2026-07-24"
+        clock.strptime.side_effect = __import__("datetime").datetime.strptime
+        signals = [{"code": "510300", "type": "asset"}]
+
+        self.assertEqual(service.filter_notifiable(signals), [])
+
+    @patch("monitor.database.get_last_send_time", return_value=None)
+    @patch("monitor.notification.service.current_delivery_slot", return_value="pm")
+    @patch("monitor.notification.service.datetime")
+    def test_afternoon_uses_independent_delivery_key(
+        self, clock, _slot, last_send,
+    ):
+        clock.now.return_value.strftime.return_value = "2026-07-24"
+        signals = [{"code": "510300", "type": "asset"}]
+
+        self.assertEqual(service.filter_notifiable(signals), signals)
+        last_send.assert_called_once_with("510300", "asset@pm")
+
 
 @unittest.skipUnless(os.getenv("RUN_TELEGRAM_INTEGRATION_TEST") == "1",
                      "仅在显式开启时向真实 Telegram 发送测试消息")

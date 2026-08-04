@@ -12,15 +12,16 @@ const cashInfo = ref<any>({ balance: 0, records: [] })
 const watchlist = ref<any[]>([])
 const executions = ref<any[]>([])
 const snapshots = ref<any[]>([])
+const dashboard = ref<any>(null)
 const tab = ref('trades')
 
 const EXECUTION_TYPE_LABEL: Record<string, string> = {
-  scheduled_dca: '基础定投',
+  scheduled_dca: '定投执行',
   enhanced_dca: '规则增强',
   manual_buy: '自主买入',
   rebalance: '调仓',
   sell: '卖出',
-  unclassified: '待分类',
+  unclassified: '其他',
 }
 
 const codeOptions = computed(() => {
@@ -33,9 +34,9 @@ const codeOptions = computed(() => {
 async function load() {
   loading.value = true
   try {
-    const [a, t, c, w, e, s] = await Promise.all([
+    const [a, t, c, w, e, s, d] = await Promise.all([
       api.positions(), api.trades(), api.cash(), api.watchlist(), api.planExecutions(),
-      api.snapshots(180),
+      api.snapshots(180), api.dashboard(),
     ])
     asset.value = a
     trades.value = t   // 后端已按交易日期、同日记录顺序倒序
@@ -43,6 +44,7 @@ async function load() {
     watchlist.value = w
     executions.value = e
     snapshots.value = s
+    dashboard.value = d
   } finally {
     loading.value = false
   }
@@ -53,6 +55,7 @@ const tradeDlg = ref(false)
 const tradeForm = reactive({
   code: '', action: 'buy', shares: 0, price: 0, fee: 0, date: today(), note: '',
   execution_type: 'manual_buy', plan_execution_id: null as number | null,
+  buy_reasons: [] as string[],
 })
 const submitting = ref(false)
 const eligibleTradeExecutions = computed(() => executions.value.filter((row: any) =>
@@ -63,39 +66,87 @@ const eligibleTradeExecutions = computed(() => executions.value.filter((row: any
   && row.scheduled_date <= tradeForm.date
   && tradeForm.date <= row.window_end,
 ))
+const suggestedExecution = computed(() =>
+  eligibleTradeExecutions.value.find((row: any) => row.status === 'pending')
+  ?? eligibleTradeExecutions.value[0]
+  ?? null,
+)
+const selectedExecution = computed(() =>
+  executions.value.find((row: any) => row.id === tradeForm.plan_execution_id) ?? null,
+)
+const strategyContext = computed(() =>
+  dashboard.value?.investment_guide?.items?.find((row: any) => row.code === tradeForm.code)
+  ?? null,
+)
+const calculatedAmount = computed(() =>
+  tradeForm.shares > 0 && tradeForm.price > 0
+    ? Number((tradeForm.shares * tradeForm.price).toFixed(2))
+    : 0,
+)
 
 watch(
   () => [tradeForm.code, tradeForm.date, tradeForm.action],
   () => {
-    const matches = eligibleTradeExecutions.value
-    tradeForm.plan_execution_id = matches.length === 1 ? matches[0].id : null
-    tradeForm.execution_type = tradeForm.plan_execution_id ? 'scheduled_dca' : 'manual_buy'
+    if (!eligibleTradeExecutions.value.some(
+      (row: any) => row.id === tradeForm.plan_execution_id,
+    )) {
+      tradeForm.plan_execution_id = null
+      if (tradeForm.action === 'buy') tradeForm.execution_type = 'manual_buy'
+    }
   },
 )
 
-function changeTradeExecution(value: number | null) {
-  tradeForm.execution_type = value ? 'scheduled_dca' : 'manual_buy'
+watch(() => tradeForm.execution_type, (value) => {
+  if (!['scheduled_dca', 'enhanced_dca'].includes(value)) {
+    tradeForm.plan_execution_id = null
+  }
+})
+
+function linkSuggestedExecution(type = 'scheduled_dca') {
+  if (!suggestedExecution.value) return
+  tradeForm.plan_execution_id = suggestedExecution.value.id
+  tradeForm.execution_type = type
+}
+
+function keepManualBuy() {
+  tradeForm.plan_execution_id = null
+  tradeForm.execution_type = 'manual_buy'
 }
 
 function openTrade() {
   Object.assign(tradeForm, {
     code: '', action: 'buy', shares: 0, price: 0, fee: 0, date: today(), note: '',
-    execution_type: 'manual_buy', plan_execution_id: null,
+    execution_type: 'manual_buy', plan_execution_id: null, buy_reasons: [],
   })
   tradeDlg.value = true
 }
 
 async function submitTrade() {
   if (!tradeForm.code || tradeForm.shares <= 0 || tradeForm.price <= 0) {
-    ElMessage.warning('请填写标的、份额和价格')
+    ElMessage.warning('请填写标的、成交数量和成交价格')
+    return
+  }
+  if (tradeForm.action === 'buy'
+      && ['scheduled_dca', 'enhanced_dca'].includes(tradeForm.execution_type)
+      && !tradeForm.plan_execution_id) {
+    ElMessage.warning('定投执行或规则增强需要关联当前执行窗口内的计划')
     return
   }
   submitting.value = true
   try {
+    const reasonText = tradeForm.action === 'buy' && tradeForm.buy_reasons.length
+      ? `买入原因：${tradeForm.buy_reasons.join('、')}`
+      : ''
+    const note = [reasonText, tradeForm.note.trim()].filter(Boolean).join('；')
+    const { buy_reasons: _buyReasons, ...payload } = tradeForm
     const r = await api.createTrade({
-      ...tradeForm,
+      ...payload,
+      note,
       execution_type: tradeForm.action === 'sell' ? 'sell' : tradeForm.execution_type,
-      plan_execution_id: tradeForm.action === 'buy' ? tradeForm.plan_execution_id : null,
+      plan_execution_id: (
+        tradeForm.action === 'buy'
+        && ['scheduled_dca', 'enhanced_dca'].includes(tradeForm.execution_type)
+      ) ? tradeForm.plan_execution_id : null,
     })
     ElMessage.success(
       `已记录：持仓 ${r.position_shares} 份，成本 ${r.avg_cost}，现金 ${money(r.cash_balance)}`,
@@ -310,14 +361,14 @@ onMounted(load)
             <el-table-column prop="net_amount" label="实际现金" width="110" align="right">
               <template #default="{ row }">{{ money(row.net_amount, 2) }}</template>
             </el-table-column>
-            <el-table-column label="交易类型" width="110">
+            <el-table-column label="交易来源" width="110">
               <template #default="{ row }">
                 <el-tag size="small" effect="plain">
                   {{ EXECUTION_TYPE_LABEL[row.execution_type] ?? row.execution_type }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="所属计划" min-width="190">
+            <el-table-column label="关联计划" min-width="190">
               <template #default="{ row }">
                 <template v-if="row.plan_execution">
                   {{ row.plan_execution.name }} · {{ row.plan_execution.scheduled_date }}
@@ -394,8 +445,9 @@ onMounted(load)
     </el-dialog>
 
     <!-- 记一笔 -->
-    <el-dialog v-model="tradeDlg" title="记一笔交易（流水模式）" width="480px">
-      <el-form :model="tradeForm" label-width="88px">
+    <el-dialog v-model="tradeDlg" title="记录一次投资行为" width="620px">
+      <el-form :model="tradeForm" label-width="100px">
+        <el-divider content-position="left">交易信息</el-divider>
         <el-form-item label="标的">
           <el-select v-model="tradeForm.code" filterable allow-create placeholder="选择或输入代码"
                      style="width: 100%">
@@ -409,8 +461,9 @@ onMounted(load)
             <el-radio-button value="sell">卖出</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="份额">
-          <el-input-number v-model="tradeForm.shares" :min="0" :step="100" style="width: 100%" />
+        <el-form-item label="成交数量">
+          <el-input-number v-model="tradeForm.shares" :min="0" :step="100" :precision="0"
+                           style="width: 100%" />
         </el-form-item>
         <el-form-item label="成交价">
           <el-input-number v-model="tradeForm.price" :min="0" :step="0.001" :precision="4"
@@ -420,25 +473,81 @@ onMounted(load)
           <el-input-number v-model="tradeForm.fee" :min="0" :step="0.5" :precision="2"
                            style="width: 100%" />
         </el-form-item>
+        <el-form-item label="成交金额">
+          <span>{{ calculatedAmount ? money(calculatedAmount, 2) : '—' }}</span>
+          <span class="muted">　按成交数量 × 成交价自动计算（不含手续费）</span>
+        </el-form-item>
         <el-form-item label="日期">
           <el-date-picker v-model="tradeForm.date" type="date" value-format="YYYY-MM-DD"
                           style="width: 100%" />
         </el-form-item>
-        <el-form-item v-if="tradeForm.action === 'buy'" label="所属计划">
+        <template v-if="tradeForm.action === 'buy'">
+          <el-divider content-position="left">投资行为分类</el-divider>
+          <el-alert v-if="suggestedExecution && !tradeForm.plan_execution_id"
+                    title="检测到该标的在当前日期存在可关联计划"
+                    type="info" :closable="false" show-icon style="margin-bottom: 16px">
+            <template #default>
+              <div>
+                {{ suggestedExecution.name }} · {{ suggestedExecution.scheduled_date }} ·
+                建议 {{ money(suggestedExecution.suggested_amount) }}
+              </div>
+              <div style="margin-top: 8px">
+                <el-button size="small" type="primary"
+                           @click="linkSuggestedExecution('scheduled_dca')">
+                  关联定投计划
+                </el-button>
+                <el-button size="small" @click="keepManualBuy">保持自主买入</el-button>
+              </div>
+            </template>
+          </el-alert>
+          <el-form-item label="交易来源">
+            <el-radio-group v-model="tradeForm.execution_type">
+              <el-radio-button value="scheduled_dca">定投执行</el-radio-button>
+              <el-radio-button value="enhanced_dca">规则增强</el-radio-button>
+              <el-radio-button value="manual_buy">自主买入</el-radio-button>
+              <el-radio-button value="rebalance">调仓</el-radio-button>
+              <el-radio-button value="unclassified">其他</el-radio-button>
+            </el-radio-group>
+          </el-form-item>
+        <el-form-item v-if="['scheduled_dca', 'enhanced_dca'].includes(tradeForm.execution_type)"
+                      label="关联计划">
           <el-select v-model="tradeForm.plan_execution_id" clearable
-                     placeholder="不关联则记为自主买入" style="width: 100%"
-                     @change="changeTradeExecution">
+                     placeholder="选择当前执行窗口内的计划" style="width: 100%">
             <el-option v-for="row in eligibleTradeExecutions" :key="row.id" :value="row.id"
                        :label="`${row.scheduled_date} ${row.name} · ${row.status === 'completed' ? '已完成，可追加关联' : '待执行'} · 建议 ${money(row.suggested_amount)}`" />
           </el-select>
-          <span class="muted">同标的、同执行窗口只有一个待执行计划时会自动关联。</span>
+          <span class="muted">仅显示同标的且交易日期处于执行窗口内的计划。</span>
         </el-form-item>
+          <el-form-item v-if="tradeForm.execution_type === 'enhanced_dca'" label="规则上下文">
+            <div class="behavior-context">
+              <div>当前回撤：{{ strategyContext?.pct_from_high != null
+                ? strategyContext.pct_from_high + '%' : '暂无数据' }}</div>
+              <div>配置状态：{{ strategyContext?.allocation_status_label
+                ?? strategyContext?.position_status ?? '暂无数据' }}</div>
+              <div>现金状态：{{ dashboard?.investment_guide?.cash_status ?? '暂无数据' }}</div>
+              <div>规则说明：{{ selectedExecution?.advice_reason
+                ?? strategyContext?.explanation ?? '暂无规则说明' }}</div>
+            </div>
+          </el-form-item>
+          <el-form-item v-if="tradeForm.execution_type === 'manual_buy'" label="买入原因">
+            <el-checkbox-group v-model="tradeForm.buy_reasons">
+              <el-checkbox value="市场回撤">市场回撤</el-checkbox>
+              <el-checkbox value="配置不足">配置不足</el-checkbox>
+              <el-checkbox value="估值机会">估值机会</el-checkbox>
+              <el-checkbox value="个人判断">个人判断</el-checkbox>
+              <el-checkbox value="其他">其他</el-checkbox>
+            </el-checkbox-group>
+            <div class="muted">可选；保存到备注，用于后续复盘。</div>
+          </el-form-item>
+        </template>
         <el-form-item label="备注">
-          <el-input v-model="tradeForm.note" />
+          <el-input v-model="tradeForm.note" type="textarea" :rows="2"
+                    placeholder="可选：记录这次投资行为的补充说明" />
         </el-form-item>
       </el-form>
       <div class="disclaimer">
-        提交后系统会同时更新交易流水、现金台账并重算持仓——现金不需要另外再记一笔。
+        交易来源只用于计划执行与行为复盘。提交后仍按原流程更新交易流水、现金台账和持仓，
+        现金不需要另记一笔。
       </div>
       <template #footer>
         <el-button @click="tradeDlg = false">取消</el-button>
@@ -510,3 +619,14 @@ onMounted(load)
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+.behavior-context {
+  width: 100%;
+  padding: 10px 12px;
+  line-height: 1.8;
+  color: var(--el-text-color-regular);
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+}
+</style>

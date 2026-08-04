@@ -177,8 +177,8 @@ const positionOption = computed(() => {
 const premiumOption = computed(() => {
   const h = premium.value?.history ?? []
   const isQdii = selectedIsQdii.value
-  const nav = h.map((x: any) => x.unit_nav
-    ?? (x.source === 'akshare_close_unit_nav' ? x.iopv : null))
+  const nav = h.map((x: any) => x.nav_reference ?? x.unit_nav ?? x.iopv ?? null)
+  const navSeriesName = isQdii ? '净值参考' : '单位净值'
   return {
     tooltip: {
       trigger: 'axis',
@@ -187,17 +187,21 @@ const premiumOption = computed(() => {
         const lines = [items[0].axisValue]
         for (const item of items) {
           if (item.value == null) continue
-          lines.push(`${item.marker}${item.seriesName}：${Number(item.value).toFixed(2)}${item.seriesName === '溢价率' ? '%' : ''}`)
+          const row = h[item.dataIndex]
+          const name = item.seriesName === navSeriesName
+            ? (row?.nav_reference_label ?? navSeriesName)
+            : item.seriesName
+          lines.push(`${item.marker}${name}：${Number(item.value).toFixed(item.seriesName === '溢价率' ? 2 : 4)}${item.seriesName === '溢价率' ? '%' : ''}`)
         }
         return lines.join('<br/>')
       },
     },
-    legend: { data: isQdii ? ['溢价率', '单位净值'] : ['单位净值'], top: 0 },
+    legend: { data: isQdii ? ['溢价率', navSeriesName] : [navSeriesName], top: 0 },
     grid: { left: 60, right: 62, top: 42, bottom: 50 },
     xAxis: { type: 'category', data: h.map((x: any) => x.date) },
     yAxis: isQdii ? [
       { type: 'value', name: '溢价率', axisLabel: { formatter: '{value}%' } },
-      { type: 'value', name: '单位净值', scale: true, axisLabel: { formatter: '{value}' } },
+      { type: 'value', name: '净值参考', scale: true, axisLabel: { formatter: '{value}' } },
     ] : [{ type: 'value', name: '单位净值', scale: true, axisLabel: { formatter: '{value}' } }],
     dataZoom: [{ type: 'inside' }],
     series: isQdii ? [
@@ -212,13 +216,13 @@ const premiumOption = computed(() => {
         } : undefined,
       },
       {
-        name: '单位净值', type: 'line', smooth: true, yAxisIndex: 1,
+        name: navSeriesName, type: 'line', smooth: true, yAxisIndex: 1,
         showSymbol: h.length <= 1, symbolSize: h.length <= 1 ? 9 : 3,
         data: nav, connectNulls: false,
         lineStyle: { color: '#67c23a' }, itemStyle: { color: '#67c23a' },
       },
     ] : [{
-      name: '单位净值', type: 'line', smooth: true, yAxisIndex: 0,
+      name: navSeriesName, type: 'line', smooth: true, yAxisIndex: 0,
       showSymbol: h.length <= 1, symbolSize: h.length <= 1 ? 9 : 3,
       data: nav, lineStyle: { color: '#67c23a' }, itemStyle: { color: '#67c23a' },
     }],
@@ -323,13 +327,21 @@ onMounted(async () => {
                 <span>各周期区间位置</span>
                 <span class="muted">　同一标的在不同尺度上的位置常常差别很大</span>
               </template>
+              <div v-if="rangeMetrics.length" class="metric-explanation">
+                <b>上方图表 · 区间位置：</b>
+                同时参考该周期的最高价和最低价。0% 表示接近周期低点，100% 表示接近周期高点。
+              </div>
               <v-chart v-if="rangeMetrics.length" :option="positionOption" autoresize
                        style="height: 280px" />
               <el-empty v-else description="暂无数据（跑一次扫描后生成）" :image-size="70" />
 
+              <div v-if="rangeMetrics.length" class="metric-explanation table-explanation">
+                <b>下方表格 · 距周期高点：</b>
+                只比较当前价与该周期最高价，表示从高点回撤了多少，不受周期最低价影响。
+              </div>
               <el-table v-if="rangeMetrics.length" :data="RANGE_TYPES.map(t => ({
                 ...t, ...(latestByType[t.value] ?? {}),
-              }))" size="small" style="margin-top: 12px">
+              }))" size="small">
                 <el-table-column prop="label" label="周期" min-width="150" />
                 <el-table-column label="高点" width="90" align="right">
                   <template #default="{ row }">{{ row.high?.toFixed(3) ?? '—' }}</template>
@@ -359,7 +371,7 @@ onMounted(async () => {
             <el-card shadow="never" style="height: 100%">
               <template #header>
                 <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap">
-                  <span>{{ selectedIsQdii ? 'QDII 场内溢价与单位净值' : 'ETF 单位净值' }}</span>
+                  <span>{{ selectedIsQdii ? 'QDII 场内溢价与净值参考' : 'ETF 单位净值' }}</span>
                   <span v-if="selectedIsQdii && premium?.anomaly" class="muted">
                     当前 {{ premium.anomaly.current_pct ?? '—' }}% ·
                     近一年均值 {{ premium.anomaly.avg_pct ?? '—' }}% ·
@@ -386,7 +398,8 @@ onMounted(async () => {
                 纳指、标普这类标的常年存在溢价，单看"现在 5%"判断不出是常态还是异常，
                 所以要放进近一年均值的语境里看。实时值按场内价/IOPV计算；历史回补值按
                 未复权收盘价/同日单位净值计算，具体来源记录在每行 source 字段。
-                单位净值与溢价率使用左右两个纵轴同时展示。
+                已公布日期展示官方单位净值；当日官方净值尚未公布时，展示定时扫描取得的
+                实时IOPV参考净值。净值参考与溢价率使用左右两个纵轴同时展示。
                 这里只判断场内价格相对净值的偏离，不代表指数本身低估。
               </div>
               <div v-else-if="premium?.history?.length" class="disclaimer" style="margin-top: 10px">
@@ -569,17 +582,17 @@ onMounted(async () => {
 
           <el-card shadow="never" class="mb16" v-loading="reviewLoading">
             <template #header>
-              <span>投资预算复盘</span>
-              <span class="muted">　预算是本月投入边界，不是纪律评分</span>
+              <span>投资账户入金复盘</span>
+              <span class="muted">　记录计划入金与实际外部入金，不限制ETF买入</span>
             </template>
             <template v-if="review.investment_budget">
               <el-row :gutter="16">
                 <el-col :span="6"><div class="cash-flow-item">
-                  <span class="muted">投资预算</span>
+                  <span class="muted">计划入金</span>
                   <b class="cash-flow-value">{{ money(review.investment_budget.planned_amount) }}</b>
                 </div></el-col>
                 <el-col :span="6"><div class="cash-flow-item">
-                  <span class="muted">实际投入</span>
+                  <span class="muted">实际外部入金</span>
                   <b class="cash-flow-value">{{ money(review.investment_budget.actual_amount) }}</b>
                   <small class="muted">
                     完成 {{ review.investment_budget.completion_rate != null
@@ -587,17 +600,17 @@ onMounted(async () => {
                   </small>
                 </div></el-col>
                 <el-col :span="6"><div class="cash-flow-item">
-                  <span class="muted">基础定投</span>
+                  <span class="muted">基础定投（参考）</span>
                   <b class="cash-flow-value">{{ money(review.investment_budget.base_actual_amount) }}</b>
                 </div></el-col>
                 <el-col :span="6"><div class="cash-flow-item">
-                  <span class="muted">规则增强</span>
+                  <span class="muted">规则增强（参考）</span>
                   <b class="cash-flow-value">{{ money(review.investment_budget.enhanced_actual_amount) }}</b>
-                  <small class="muted">预算剩余 {{ money(review.investment_budget.remaining_amount) }}</small>
+                  <small class="muted">待入金 {{ money(review.investment_budget.remaining_amount) }}</small>
                 </div></el-col>
               </el-row>
             </template>
-            <el-empty v-else description="该月尚未配置投资预算" :image-size="56" />
+            <el-empty v-else description="该月尚未配置入金计划" :image-size="56" />
             <el-divider content-position="left">过去12个月实际投入能力</el-divider>
             <el-table :data="review.investment_capacity_trend ?? []" size="small"
                       max-height="260" empty-text="暂无历史投入记录">
@@ -834,6 +847,23 @@ onMounted(async () => {
 .signal-reason {
   white-space: pre-line;
   line-height: 1.65;
+}
+
+.metric-explanation {
+  padding: 9px 12px;
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+  background: var(--el-fill-color-light);
+  border-radius: 6px;
+}
+
+.metric-explanation b {
+  color: var(--el-text-color-regular);
+}
+
+.table-explanation {
+  margin: 4px 0 10px;
 }
 </style>
 

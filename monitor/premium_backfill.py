@@ -12,6 +12,49 @@ SOURCE = "akshare_close_unit_nav"
 NAV_SOURCE = "akshare_unit_nav"
 
 
+def sync_recent_unit_navs(codes: list[str], days: int = 14) -> dict:
+    """增量同步最近已公布的单位净值；单只失败不会中断完整定时扫描。"""
+    import akshare as ak
+    import pandas as pd
+
+    from src.net import call_with_retry
+
+    end = date.today()
+    start = end - timedelta(days=max(days, 1) - 1)
+    start_arg, end_arg = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
+    results: dict[str, dict] = {}
+
+    for code in codes:
+        try:
+            navs = call_with_retry(
+                lambda code=code: ak.fund_etf_fund_info_em(
+                    fund=code, start_date=start_arg, end_date=end_arg),
+                what=f"同步 {code} 最近单位净值",
+            )
+            if navs is None or navs.empty:
+                raise ValueError("最近单位净值为空")
+
+            rows = navs[["净值日期", "单位净值"]].copy()
+            rows.columns = ["date", "unit_nav"]
+            rows["date"] = pd.to_datetime(rows["date"], errors="coerce").dt.date
+            rows["unit_nav"] = pd.to_numeric(rows["unit_nav"], errors="coerce")
+            rows = rows.dropna()
+            rows = rows[rows["unit_nav"] > 0]
+            for row in rows.itertuples(index=False):
+                db.upsert_unit_nav(str(row.date), code, float(row.unit_nav), NAV_SOURCE)
+
+            latest = max((str(value) for value in rows["date"]), default=None)
+            results[code] = {"written": len(rows), "latest_date": latest}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("同步 %s 最近单位净值失败：%s", code, exc)
+            results[code] = {"written": 0, "error": str(exc)}
+
+    written = sum(item["written"] for item in results.values())
+    logger.info("最近单位净值同步完成：%d 只ETF，共写入 %d 条", len(codes), written)
+    return {"start": str(start), "end": str(end), "written": written,
+            "codes": results}
+
+
 def backfill_nav_history(code: str, days: int = 183) -> dict:
     """非 QDII ETF 只回补单位净值，不计算没有业务意义的场内溢价。"""
     import akshare as ak

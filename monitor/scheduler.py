@@ -7,8 +7,8 @@
     python monitor.py --schedule
 
 若更偏好系统级 cron，也可以让 cron 直接调用单次扫描：
-    0 10 * * 1-5  cd /path && .venv/bin/python monitor.py
-    30 14 * * 1-5 cd /path && .venv/bin/python monitor.py
+    30 10 * * 1-5 cd /path && .venv/bin/python monitor.py
+    10 15 * * 1-5 cd /path && .venv/bin/python monitor.py
     30 23 * * 1-5 cd /path && .venv/bin/python monitor.py --overnight
 """
 from __future__ import annotations
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 
 def run_once() -> None:
-    """执行一次完整扫描（A股场内价+溢价+回撤+估值+配置偏离）并打印哨兵报告。"""
+    """执行完整扫描并发送对应上午/下午的全ETF陪伴播报。"""
     from monitor.scan import run_scan
     from monitor.summary import build_summary
 

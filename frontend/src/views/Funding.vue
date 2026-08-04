@@ -9,11 +9,9 @@ const data = ref<any>(null)
 const router = useRouter()
 
 const PLAN_STATUS: Record<string, string> = {
-  unconfigured: '预算未配置',
   no_active_plan: '暂无生效计划',
-  scaled: '按预算调整',
-  fully_funded: '计划需求已满足',
-  surplus: '预算有结余',
+  cash_supported: '现有现金可覆盖',
+  cash_attention: '现有现金覆盖需关注',
 }
 
 async function load() {
@@ -62,10 +60,10 @@ onMounted(load)
             <b>{{ money(data.funding_status.cash_reserve.available_cash) }}</b>
           </div>
           <div class="metric">
-            <span class="muted">月度预算</span>
-            <b>{{ data.funding_status.monthly_budget.configured
-              ? `${money(data.funding_status.monthly_budget.planned_amount)} / 月`
-              : '未配置' }}</b>
+            <span class="muted">投资计划月需求</span>
+            <b>{{ data.funding_status.cash_reserve.monthly_investment_demand != null
+              ? `${money(data.funding_status.cash_reserve.monthly_investment_demand)} / 月`
+              : '暂无计划' }}</b>
           </div>
           <div class="metric">
             <span class="muted">静态覆盖</span>
@@ -75,16 +73,30 @@ onMounted(load)
           </div>
         </div>
         <div class="note muted">
-          {{ data.funding_status.cash_reserve.description }}
-          该指标仅衡量当前现金储备。
+          <div>
+            不计未来入金：当前现金可覆盖约
+            {{ data.funding_status.cash_reserve.coverage_without_inflow_months ?? '—' }}个月。
+          </div>
+          <div v-if="data.funding_status.cash_reserve.planned_monthly_inflow > 0">
+            计入每月计划入金
+            {{ money(data.funding_status.cash_reserve.planned_monthly_inflow) }}：
+            <template v-if="data.funding_status.cash_reserve.planned_inflow_covers_demand">
+              可覆盖月度投资需求，现有可投资现金原则上不被消耗。
+            </template>
+            <template v-else>
+              月净消耗 {{ money(data.funding_status.cash_reserve.net_monthly_cash_use) }}，
+              可覆盖约 {{ data.funding_status.cash_reserve.coverage_with_inflow_months }}个月。
+            </template>
+          </div>
+          <div v-else>计入计划入金：尚未配置有效入金计划。</div>
         </div>
       </el-card>
 
       <el-card shadow="never" class="mb16">
-        <template #header><b>本月资金计划</b></template>
+        <template #header><b>本月资金安排</b></template>
         <div class="metric-grid four">
           <div class="metric">
-            <span class="muted">本月预算</span>
+            <span class="muted">计划入金</span>
             <b>{{ data.funding_status.monthly_budget.configured
               ? money(data.funding_status.monthly_budget.planned_amount) : '未配置' }}</b>
           </div>
@@ -93,7 +105,7 @@ onMounted(load)
             <b>{{ money(data.funding_status.plan_demand.monthly_amount) }}</b>
           </div>
           <div class="metric">
-            <span class="muted">预算满足比例</span>
+            <span class="muted">现有现金覆盖</span>
             <b>{{ percent(data.funding_status.plan_demand.funding_ratio) }}</b>
           </div>
           <div class="metric">
@@ -101,6 +113,9 @@ onMounted(load)
             <b>{{ PLAN_STATUS[data.funding_status.plan_demand.plan_funding_status]
               ?? data.funding_status.plan_demand.plan_funding_status }}</b>
           </div>
+        </div>
+        <div class="note muted">
+          入金计划是向投资账户补充的资金，不是ETF投资上限。
         </div>
       </el-card>
 
@@ -130,11 +145,21 @@ onMounted(load)
             </div>
             <div class="simulation">
               <b>持续投入模拟</b>
-              <span class="muted">保持当前投入节奏，不考虑市场收益</span>
+              <span class="muted">按固定观察周期计算，不考虑市场收益</span>
+              <div>
+                观察周期 {{ data.funding_status.cash_reserve
+                  .asset_allocation_projection.continuous_investment_simulation
+                  .months }} 个月
+              </div>
               <div>
                 新增投资 {{ money(data.funding_status.cash_reserve
                   .asset_allocation_projection.continuous_investment_simulation
                   .additional_investment) }}
+              </div>
+              <div>
+                计划入金 {{ money(data.funding_status.cash_reserve
+                  .asset_allocation_projection.continuous_investment_simulation
+                  .planned_inflow) }}
               </div>
               <div>
                 总资产 {{ money(data.funding_status.cash_reserve

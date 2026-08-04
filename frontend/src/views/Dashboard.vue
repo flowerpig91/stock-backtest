@@ -38,13 +38,14 @@ const PREMIUM_STATUS_LABEL: Record<string, string> = {
 }
 
 const PLAN_FUNDING_LABEL: Record<string, string> = {
-  unconfigured: '预算未配置', no_active_plan: '暂无 Active 计划',
-  scaled: '按预算调整', fully_funded: '计划需求已满足', surplus: '预算有结余',
+  no_active_plan: '暂无 Active 计划',
+  cash_supported: '现有现金可覆盖',
+  cash_attention: '现有现金覆盖需关注',
 }
 
 function fundingTag(status?: string) {
-  if (status === 'healthy' || status === 'fully_funded' || status === 'surplus') return 'success'
-  if (status === 'attention' || status === 'scaled') return 'warning'
+  if (status === 'healthy' || status === 'cash_supported') return 'success'
+  if (status === 'attention' || status === 'cash_attention') return 'warning'
   if (status === 'tight' || status === 'protected' || status === 'overspent') return 'danger'
   return 'info'
 }
@@ -227,10 +228,10 @@ onMounted(load)
               <b>{{ money(d.funding_status.cash_reserve.available_cash) }}</b>
             </div>
             <div class="funding-item">
-              <span class="muted">月度预算</span>
-              <b>{{ d.funding_status.monthly_budget.configured
-                ? `${money(d.funding_status.monthly_budget.planned_amount)} / 月`
-                : '未配置' }}</b>
+              <span class="muted">投资计划月需求</span>
+              <b>{{ d.funding_status.cash_reserve.monthly_investment_demand != null
+                ? `${money(d.funding_status.cash_reserve.monthly_investment_demand)} / 月`
+                : '暂无计划' }}</b>
             </div>
             <div class="funding-item">
               <span class="muted">静态覆盖</span>
@@ -240,19 +241,34 @@ onMounted(load)
           </div>
           <div class="funding-note muted">
             <template v-if="d.funding_status.cash_reserve.static_coverage_months != null">
-              按当前月度预算计算，假设未来无新增入金，可支持约
-              {{ d.funding_status.cash_reserve.static_coverage_months }}个月。
-              该指标仅衡量当前现金储备。
+              <div>
+                不计未来入金：按当前active投资计划，可支持约
+                {{ d.funding_status.cash_reserve.coverage_without_inflow_months }}个月。
+              </div>
+              <div v-if="d.funding_status.cash_reserve.planned_monthly_inflow > 0">
+                计入每月计划入金
+                {{ money(d.funding_status.cash_reserve.planned_monthly_inflow) }}：
+                <template v-if="d.funding_status.cash_reserve.planned_inflow_covers_demand">
+                  可覆盖月度投资需求，现有可投资现金原则上不被消耗。
+                </template>
+                <template v-else>
+                  现金月净消耗约
+                  {{ money(d.funding_status.cash_reserve.net_monthly_cash_use) }}，
+                  可支持约
+                  {{ d.funding_status.cash_reserve.coverage_with_inflow_months }}个月。
+                </template>
+              </div>
+              <div v-else>计入计划入金：本月尚未配置有效入金计划。</div>
             </template>
             <template v-else>
-              配置有效月度预算后，可计算当前现金储备的静态覆盖周期。
+              启用投资计划后，可计算当前现金储备的静态覆盖周期。
             </template>
           </div>
         </div>
 
         <div class="funding-section monthly-plan-section">
           <div class="funding-section-title">
-            本月投资计划
+            本月资金安排
             <el-tag size="small"
                     :type="fundingTag(d.funding_status.plan_demand.plan_funding_status)">
               {{ label(PLAN_FUNDING_LABEL, d.funding_status.plan_demand.plan_funding_status) }}
@@ -260,7 +276,7 @@ onMounted(load)
           </div>
           <div class="plan-metrics">
             <div class="funding-item">
-              <span class="muted">本月预算</span>
+              <span class="muted">计划入金</span>
               <b>{{ d.funding_status.monthly_budget.configured
                 ? money(d.funding_status.monthly_budget.planned_amount) : '未配置' }}</b>
             </div>
@@ -269,17 +285,17 @@ onMounted(load)
               <b>{{ money(d.funding_status.plan_demand.monthly_amount) }}</b>
             </div>
             <div class="funding-item">
-              <span class="muted">预算满足比例</span>
+              <span class="muted">现有现金覆盖</span>
               <b>{{ ratioText(d.funding_status.plan_demand.funding_ratio) }}</b>
             </div>
             <div class="funding-item">
-              <span class="muted">执行状态</span>
+              <span class="muted">资金状态</span>
               <b>{{ label(PLAN_FUNDING_LABEL, d.funding_status.plan_demand.plan_funding_status) }}</b>
             </div>
           </div>
-          <div v-if="d.funding_status.plan_demand.plan_funding_status === 'scaled'"
-               class="funding-note muted">
-            当前预算低于全部计划需求，系统会按比例调整建议。
+          <div class="funding-note muted">
+            入金计划表示向投资账户补充的资金，不是ETF投资上限；投资建议仍按计划、
+            市场规则和账户现有现金生成。
           </div>
         </div>
 
@@ -326,17 +342,21 @@ onMounted(load)
                 </div>
                 <div class="simulation-card">
                   <b>持续投入模拟</b>
-                  <small class="muted">保持当前投入节奏，不考虑市场收益</small>
+                  <small class="muted">按固定观察周期计算，预算变化会反映到新增投资</small>
                   <p class="simulation-assumption">
                     {{ d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.assumption }}
                   </p>
                   <div class="simulation-row">
-                    <span class="muted">持续投入</span>
+                    <span class="muted">固定观察周期</span>
                     <b>{{ d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.months }}个月</b>
                   </div>
                   <div class="simulation-row">
                     <span class="muted">新增投资</span>
                     <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.additional_investment) }}</b>
+                  </div>
+                  <div class="simulation-row">
+                    <span class="muted">计划入金</span>
+                    <b>{{ money(d.funding_status.cash_reserve.asset_allocation_projection.continuous_investment_simulation.planned_inflow) }}</b>
                   </div>
                   <div class="simulation-row">
                     <span class="muted">现金</span>

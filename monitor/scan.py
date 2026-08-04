@@ -3,7 +3,7 @@
 
 两种扫描流程，职责分开：
 
-  run_scan()          完整扫描（10:00 / 14:30）：
+  run_scan()          完整扫描（10:30 / 15:10）：
       1. 拉实时快照（场内价 + IOPV），关注列表 ∪ 已持仓
       2. 每只 ETF 只加载一次历史日线，算 52周/60d/120d/250d 位置 + RSI；QDII 再算溢价
       3. 纪律检查（追高 / 恐慌机会）
@@ -166,6 +166,12 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
         if _should_record_asset_signal(composite):
             signals.append(_asset_signal(item, composite, record))
 
+    # 实时快照只包含 IOPV，不包含官方单位净值。定时扫描同时增量补取最近已公布
+    # 的单位净值，让溢价与净值图表持续更新；同步失败不影响本轮其他扫描结果。
+    if record:
+        from monitor.premium_backfill import sync_recent_unit_navs
+        sync_recent_unit_navs(watch_codes)
+
     # ── 定投计划 + 投资纪律 ──
     plan = dca_plan.build_plan(zone_by_code, name_by_code)
 
@@ -231,6 +237,8 @@ def _asset_signal(item: dict, result: dict, record: bool) -> dict:
     if result["risks"] and signal["notify_level"] == "INFO":
         signal["notify_level"] = "WARNING"
     signal["opportunity"] = result
+    signal["snapshot"] = item.get("snapshot") or {}
+    signal["range_metrics"] = item.get("range_metrics") or []
     return signal
 
 
@@ -246,26 +254,57 @@ def _mk_signal(stype: str, level: str, name: str, code, reason: str,
 
 
 def _push(result: dict) -> None:
-    """把需要推送的信号汇总成一条消息，经统一通知接口发出（只发 WARNING+，24小时内已推过的会被降噪掉）。"""
+    """上午、下午逐只广播全部关注ETF；同一时段重复扫描不重复发送。"""
     from monitor.notification import send_notification
     from monitor.notification import service as notif_service
+    from monitor.telegram_watch_report import build_watch_report, format_watch_report
+    import time
 
-    order = {"CRITICAL": 2, "WARNING": 1, "INFO": 0}
-    pushable = [s for s in result["signals"] if order.get(s["notify_level"], 0) >= 1]
-    pushable = notif_service.filter_notifiable(pushable)
-    if not pushable:
-        return
+    active_codes = {
+        row["code"] for row in db.get_investment_plans()
+        if row.get("status") == "active"
+    }
+    plans = {
+        row["code"]: row for row in result.get("dca_plan") or []
+        if row["code"] in active_codes
+    }
+    available_cash = (result.get("cash_plan") or {}).get("available_cash")
+    slot = notif_service.current_delivery_slot()
+    session = "上午播报" if slot == "am" else "下午播报"
 
-    top = "CRITICAL" if any(s["notify_level"] == "CRITICAL" for s in pushable) else "WARNING"
-    ok = send_notification(_format_companion_message(result, pushable), level=top)
-    if ok:
-        notif_service.mark_sent(pushable)
+    # type 固定为 watch_report，去重键为 code + 时段；即使没有机会或风险，
+    # 关注列表中的标的也会收到当期状态。
+    candidates = [{
+        "type": "watch_report",
+        "code": item["code"],
+        "item": item,
+    } for item in result.get("items", [])]
+    pushable = notif_service.filter_notifiable(candidates)
+    for index, candidate in enumerate(pushable):
+        report = build_watch_report(
+            candidate["item"],
+            dca_plan=plans.get(str(candidate["code"])),
+            available_cash=available_cash,
+        )
+        if send_notification(format_watch_report(report, session), level="WARNING"):
+            notif_service.mark_sent([candidate])
+        if index < len(pushable) - 1:
+            time.sleep(max(0.0, config.TELEGRAM_MESSAGE_INTERVAL_SECONDS))
 
 
 def _format_companion_message(result: dict, signals: list[dict]) -> str:
     """把既有信号整理成行动优先的陪伴通知，不改变任何策略结论。"""
     assets = [s for s in signals if s.get("type") == "asset" and s.get("opportunity")]
-    lines = ["🛡️ ETF Keep 投资陪伴", str(result["as_of"]), "", "📌 今日行动", ""]
+    from monitor.notification.service import current_delivery_slot
+
+    session = "上午播报" if current_delivery_slot() == "am" else "下午播报"
+    lines = [
+        "🛡️ ETF Keep 投资陪伴",
+        f"{result['as_of']} · {session}",
+        "",
+        "📌 当前行动",
+        "",
+    ]
 
     if assets:
         for signal in assets:
@@ -274,6 +313,7 @@ def _format_companion_message(result: dict, signals: list[dict]) -> str:
             lines.extend([
                 f"{signal['name']}",
                 f"{icon} {label}",
+                _market_snapshot_line(signal),
                 f"建议：{_companion_action(opportunity['action'])}",
                 "",
             ])
@@ -307,8 +347,89 @@ def _format_companion_message(result: dict, signals: list[dict]) -> str:
         "🔎 详细依据（供复盘）",
         "",
     ])
-    lines.extend([f"• {s['reason']}\n" for s in signals])
+    for signal in signals:
+        if signal.get("type") == "asset" and signal.get("opportunity"):
+            lines.extend(_asset_detail_lines(signal))
+        else:
+            lines.append(f"• {signal['reason']}")
+        lines.append("")
     return "\n".join(lines).rstrip()
+
+
+def _market_snapshot_line(signal: dict) -> str:
+    snap = signal.get("snapshot") or {}
+    price = _fmt_number(snap.get("price"))
+    change = snap.get("change_pct")
+    change_text = f"{float(change):+.2f}%" if change is not None else "—"
+    premium = (signal.get("opportunity") or {}).get("premium_status")
+    premium_rate = _premium_rate(signal)
+    premium_text = f"{premium_rate:.2f}%" if premium_rate is not None else "—"
+    return f"最新价 {price}｜涨跌 {change_text}｜溢价 {premium_text}"
+
+
+def _asset_detail_lines(signal: dict) -> list[str]:
+    from monitor import database as db
+
+    snap = signal.get("snapshot") or {}
+    history = db.get_premium_history(str(signal.get("code")), days=30)
+    latest_nav = next(
+        (row for row in reversed(history) if row.get("unit_nav") is not None),
+        None,
+    )
+    nav_text = (
+        f"{_fmt_number(latest_nav['unit_nav'])}（{latest_nav['date']}）"
+        if latest_nav else "—"
+    )
+    iopv_text = _fmt_number(snap.get("iopv"))
+    premium_rate = _premium_rate(signal)
+    premium_text = f"{premium_rate:.2f}%" if premium_rate is not None else "—"
+    lines = [
+        f"• {signal['name']}",
+        f"  最新价：{_fmt_number(snap.get('price'))}",
+        f"  当日涨跌：{float(snap['change_pct']):+.2f}%"
+        if snap.get("change_pct") is not None else "  当日涨跌：—",
+        f"  单位净值：{nav_text}",
+        f"  实时IOPV：{iopv_text}",
+        f"  场内溢价：{premium_text}",
+    ]
+    labels = {"60d": "60日", "120d": "120日", "250d": "250日", "52w": "52周"}
+    ranges = {
+        row.get("range_type"): row for row in signal.get("range_metrics") or []
+    }
+    distances = (signal.get("opportunity") or {}).get("distances") or {}
+    for key in ("60d", "120d", "250d", "52w"):
+        row = ranges.get(key) or {}
+        distance = row.get("pct_from_high")
+        if distance is None:
+            distance = distances.get(key)
+        distance_text = f"{float(distance):+.1f}%" if distance is not None else "—"
+        lines.append(
+            f"  ✓ 距{labels[key]}高点 {distance_text}"
+            f"｜高点价格 {_fmt_number(row.get('high'))}"
+        )
+    return lines
+
+
+def _premium_rate(signal: dict) -> float | None:
+    opportunity = signal.get("opportunity") or {}
+    for text in opportunity.get("risks", []) + opportunity.get("reasons", []):
+        if "QDII溢价 " not in text:
+            continue
+        try:
+            return float(text.split("QDII溢价 ", 1)[1].split("%", 1)[0])
+        except (ValueError, IndexError):
+            pass
+    snap = signal.get("snapshot") or {}
+    price, iopv = snap.get("price"), snap.get("iopv")
+    if price is None or iopv in (None, 0):
+        return None
+    return (float(price) / float(iopv) - 1) * 100
+
+
+def _fmt_number(value) -> str:
+    if value is None:
+        return "—"
+    return f"{float(value):.4f}".rstrip("0").rstrip(".")
 
 
 def _companion_level(opportunity: dict) -> tuple[str, str]:

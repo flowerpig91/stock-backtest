@@ -1,4 +1,4 @@
-"""月度投资预算与历史投入能力。"""
+"""投资账户月度入金计划与历史资金参考。"""
 from __future__ import annotations
 
 from datetime import date

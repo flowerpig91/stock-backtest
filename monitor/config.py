@@ -65,8 +65,10 @@ DRAWDOWN_ALERT_KEYS = {"opportunity", "extreme"}
 POSITION_ZONE_BANDS = {"high": 70.0, "normal": 40.0, "low": 15.0}
 
 # ─────────────────────── 定时任务 ───────────────────────────────────
-# 完整扫描：A股时段，抓场内价+溢价+回撤+估值+配置偏离，落 daily_position_report。
-FULL_SCAN_TIMES = [(10, 0), (14, 30)]
+# 完整扫描：上午10:30、收盘后15:10抓场内价、溢价、回撤和配置偏离。
+FULL_SCAN_TIMES = [(10, 30), (15, 10)]
+# 每个标的一条 Telegram 广播时，消息之间留出短间隔，避免突发连续请求。
+TELEGRAM_MESSAGE_INTERVAL_SECONDS = 1.0
 # 隔夜外盘参考：美股收盘后，只抓 QQQ/SPY 涨跌，落 overnight_reference，
 # 不重复写 daily_position_report（那张表是"一天一行"的 A 股场内价结论）。
 OVERNIGHT_SCAN_TIME = (23, 30)

@@ -74,7 +74,7 @@ class CashPlanIn(BaseModel):
 
 
 class InvestmentBudgetIn(BaseModel):
-    """用户确认的月度投资预算。"""
+    """用户确认的投资账户月度入金计划（数据库表名保留兼容）。"""
     period: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     planned_amount: float = Field(ge=0)
     status: Literal["active", "closed"] = "active"

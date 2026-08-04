@@ -1,7 +1,8 @@
-"""月度投资预算服务。
+"""投资账户月度入金计划。
 
-预算表达用户本周期准备投入多少；actual_amount 只统计归属该预算的基础定投和规则增强，
-自主买入不计入预算执行。历史 plan_execution 一旦固化，不因预算修改而重写。
+数据库沿用历史名称 investment_budget，但 planned_amount 表示本月计划向投资账户
+补充的外部资金，actual_amount 表示实际外部入金。它不是 ETF 买入上限，也不参与
+定投建议缩放；ETF 投入需求统一来自 active investment_plan。
 """
 from __future__ import annotations
 
@@ -57,7 +58,7 @@ def set_budget(
 ) -> dict:
     _validate_period(period)
     if planned_amount < 0:
-        raise ValueError("投资预算不能为负")
+        raise ValueError("计划入金不能为负")
     if status not in VALID_STATUSES:
         raise ValueError("预算状态必须是 active 或 closed")
     now = _now()
@@ -77,7 +78,7 @@ def set_budget(
 
 
 def refresh_actual(budget_id: int) -> dict:
-    """按预算月份从交易事实重算；manual_buy/rebalance 不进入预算执行。"""
+    """按月份从现金流水重算实际外部入金，不使用 ETF 交易金额。"""
     with db.get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM investment_budget WHERE id=?", (budget_id,)
@@ -85,9 +86,9 @@ def refresh_actual(budget_id: int) -> dict:
         if row is None:
             raise ValueError(f"投资预算 {budget_id} 不存在")
         actual = float(conn.execute(
-            "SELECT COALESCE(SUM(t.net_amount),0)"
-            " FROM trade_logs t WHERE t.date LIKE ? AND t.action='buy'"
-            " AND t.execution_type IN ('scheduled_dca','enhanced_dca')",
+            "SELECT COALESCE(SUM(CASE WHEN amount>0 THEN amount ELSE 0 END),0)"
+            " FROM account_funds WHERE date LIKE ?"
+            " AND change_type IN ('deposit','income','transfer_in')",
             (f"{row['period']}%",),
         ).fetchone()[0] or 0.0)
         conn.execute(
@@ -107,11 +108,6 @@ def budget_summary(period: str) -> dict | None:
     planned = float(budget["planned_amount"] or 0.0)
     actual = float(budget["actual_amount"] or 0.0)
     with db.get_conn() as conn:
-        committed = float(conn.execute(
-            "SELECT COALESCE(SUM(suggested_amount),0) FROM plan_execution"
-            " WHERE budget_id=? AND advice_generated_at IS NOT NULL",
-            (budget["id"],),
-        ).fetchone()[0] or 0.0)
         base_actual = float(conn.execute(
             "SELECT COALESCE(SUM(t.net_amount),0)"
             " FROM trade_logs t WHERE t.date LIKE ? AND t.action='buy'"
@@ -126,9 +122,10 @@ def budget_summary(period: str) -> dict | None:
         ).fetchone()[0] or 0.0)
     return {
         **budget,
-        "committed_amount": round(committed, 2),
+        # 兼容旧接口字段；入金计划不再承诺或限制 ETF 建议金额。
+        "committed_amount": 0.0,
         "remaining_amount": round(max(0.0, planned - actual), 2),
-        "uncommitted_amount": round(max(0.0, planned - committed), 2),
+        "uncommitted_amount": round(max(0.0, planned - actual), 2),
         "completion_rate": round(actual / planned, 4) if planned > 0 else None,
         "base_actual_amount": round(base_actual, 2),
         "enhanced_actual_amount": round(enhanced_actual, 2),
@@ -136,7 +133,7 @@ def budget_summary(period: str) -> dict | None:
 
 
 def monthly_budget_status(period: str) -> dict:
-    """返回预算生命周期事实，不评价用户纪律。"""
+    """返回入金计划生命周期事实，不评价纪律或 ETF 执行情况。"""
     budget = budget_summary(period)
     if budget is None:
         return {
@@ -171,6 +168,7 @@ def monthly_budget_status(period: str) -> dict:
         ),
         "budget_status": status,
         "source_status": budget.get("status"),
+        "semantic_type": "account_funding_plan",
         "note": budget.get("note") or "",
         "committed_amount": round(
             float(budget.get("committed_amount") or 0.0), 2),
