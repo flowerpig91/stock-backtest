@@ -324,7 +324,7 @@ onMounted(async () => {
           <el-col :span="12">
             <el-card shadow="never" style="height: 100%">
               <template #header>
-                <span>各周期区间位置</span>
+                <span>价格位置 · 各周期区间位置</span>
                 <span class="muted">　同一标的在不同尺度上的位置常常差别很大</span>
               </template>
               <div v-if="rangeMetrics.length" class="metric-explanation">
@@ -336,7 +336,7 @@ onMounted(async () => {
               <el-empty v-else description="暂无数据（跑一次扫描后生成）" :image-size="70" />
 
               <div v-if="rangeMetrics.length" class="metric-explanation table-explanation">
-                <b>下方表格 · 距周期高点：</b>
+                <b>市场压力 · 距周期高点回撤：</b>
                 只比较当前价与该周期最高价，表示从高点回撤了多少，不受周期最低价影响。
               </div>
               <el-table v-if="rangeMetrics.length" :data="RANGE_TYPES.map(t => ({
@@ -352,7 +352,7 @@ onMounted(async () => {
                 <el-table-column label="低点" width="90" align="right">
                   <template #default="{ row }">{{ row.low?.toFixed(3) ?? '—' }}</template>
                 </el-table-column>
-                <el-table-column label="距周期高点" width="110" align="right">
+                <el-table-column label="距高点回撤" width="110" align="right">
                   <template #default="{ row }">
                     <span :class="row.pct_from_high < 0 ? 'pnl-down' : ''">
                       {{ row.pct_from_high != null ? row.pct_from_high + '%' : '—' }}

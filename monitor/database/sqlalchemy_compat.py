@@ -7,6 +7,7 @@ queries are incrementally moved to ORM expressions.
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from contextlib import contextmanager
 
 from sqlalchemy import text
@@ -77,6 +78,18 @@ def _translate_sql(sql: str, dialect: str) -> str:
 
 
 def _bind_qmarks(sql: str, params) -> tuple[str, dict]:
+    # A few legacy statements already use SQLAlchemy-style named bindings
+    # (for example daily_position_report's ``:date`` payload).  Preserve those
+    # bindings instead of treating a dict as an iterable of positional values.
+    if isinstance(params, Mapping):
+        names = set(re.findall(r"(?<!:):([A-Za-z_][A-Za-z0-9_]*)", sql))
+        missing = names - set(params)
+        if missing:
+            raise ValueError(
+                "SQL named parameter mismatch: missing " + ", ".join(sorted(missing))
+            )
+        return sql, {name: params[name] for name in names}
+
     values = list(params or ())
     index = 0
 

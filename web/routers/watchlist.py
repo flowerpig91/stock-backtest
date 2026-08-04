@@ -91,6 +91,8 @@ def list_etf_info() -> list[dict]:
 
 def _enrich(item: dict) -> dict:
     """把“配置了什么”扩充为“这个标的现在怎么样”，供监控管理页直接展示。"""
+    from monitor.strategy.action import classify_drawdown_status
+
     code = item["code"]
     today = _date.today().strftime("%Y-%m-%d")
     info = db.get_etf_info(code)
@@ -103,6 +105,7 @@ def _enrich(item: dict) -> dict:
     metric = ranges[0] if ranges else None
     ranges_60d = db.get_range_metrics(code, range_type="60d", limit=1)
     metric_60d = ranges_60d[0] if ranges_60d else None
+    pct_from_high = metric.get("pct_from_high") if metric else None
     premiums = db.get_premium_history(code, days=365) if item.get("qdii") else []
     premium = premiums[-1] if premiums else None
 
@@ -115,7 +118,9 @@ def _enrich(item: dict) -> dict:
         "latest_price": price,
         "price_date": report["date"] if report else None,
         "position_zone": report.get("position_zone") if report else None,
-        "pct_from_high": metric.get("pct_from_high") if metric else None,
+        "position_52w_pct": metric.get("position_pct") if metric else None,
+        "pct_from_high": pct_from_high,
+        "drawdown_52w_status": classify_drawdown_status(pct_from_high),
         "position_60d_pct": metric_60d.get("position_pct") if metric_60d else None,
         "pct_from_60d_high": metric_60d.get("pct_from_high") if metric_60d else None,
         "position": {

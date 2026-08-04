@@ -63,6 +63,34 @@ class MysqlMigrationTests(unittest.TestCase):
         self.assertIn("shares=VALUES(shares)", translated)
         self.assertEqual(bindings, {"p0": "510300", "p1": 100})
 
+    def test_named_bindings_are_preserved_for_daily_report_upsert(self):
+        sql, bindings = _bind_qmarks(
+            "INSERT INTO daily_position_report(date,code,name) "
+            "VALUES(:date,:code,:name)",
+            {
+                "date": "2026-08-04",
+                "code": "588000",
+                "name": "科创50ETF",
+                "unused": "ignored",
+            },
+        )
+        self.assertEqual(
+            sql,
+            "INSERT INTO daily_position_report(date,code,name) "
+            "VALUES(:date,:code,:name)",
+        )
+        self.assertEqual(
+            bindings,
+            {"date": "2026-08-04", "code": "588000", "name": "科创50ETF"},
+        )
+
+    def test_named_bindings_report_missing_values(self):
+        with self.assertRaisesRegex(ValueError, "missing name"):
+            _bind_qmarks(
+                "INSERT INTO daily_position_report(date,name) VALUES(:date,:name)",
+                {"date": "2026-08-04"},
+            )
+
     def test_orm_schema_covers_current_sqlite_schema(self):
         conn = sqlite3.connect("monitor_data/monitor.db")
         try:

@@ -87,6 +87,11 @@ const PREMIUM_LEVEL: Record<string, string> = {
 const premiumTag = (level?: string) =>
   level === 'red' || level === 'strong' ? 'danger' : level === 'yellow' ? 'warning' : 'success'
 
+const drawdownTag = (key?: string) => ({
+  normal_volatility: 'success', medium_adjustment: 'warning',
+  low_opportunity: 'warning', deep_drawdown: 'danger', unknown: 'info',
+}[key ?? 'unknown'] ?? 'info')
+
 async function remove(row: any) {
   // 取关只是停止日常监控，历史数据不删——先把这点说清楚再让用户确认
   await ElMessageBox.confirm(
@@ -166,15 +171,27 @@ onMounted(load)
             <span v-else class="muted">未配置</span>
           </template>
         </el-table-column>
-        <el-table-column label="52周位置" min-width="120">
+        <el-table-column label="52周区间" min-width="130">
           <template #default="{ row }">
             <el-tag v-if="row.position_zone" size="small" :type="ZONE_TAG[row.position_zone]">
               {{ label(ZONE_LABEL, row.position_zone) }}
             </el-tag>
-            <div v-if="row.pct_from_high != null" class="muted">
-              距高点 {{ percent(row.pct_from_high, 1, false) }}
+            <div v-if="row.position_52w_pct != null" class="muted">
+              区间 {{ percent(row.position_52w_pct, 1, false) }}
             </div>
-            <span v-if="!row.position_zone && row.pct_from_high == null" class="muted">暂无数据</span>
+            <span v-if="!row.position_zone && row.position_52w_pct == null" class="muted">暂无数据</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="52周回撤" min-width="135">
+          <template #default="{ row }">
+            <template v-if="row.pct_from_high != null">
+              <el-tag size="small" :type="drawdownTag(row.drawdown_52w_status?.key)">
+                {{ row.drawdown_52w_status?.label ?? '数据不足' }}
+                {{ row.drawdown_52w_status?.stars ?? '' }}
+              </el-tag>
+              <div class="muted">距高点 {{ percent(row.pct_from_high, 1, false) }}</div>
+            </template>
+            <span v-else class="muted">暂无数据</span>
           </template>
         </el-table-column>
         <el-table-column label="60天位置" min-width="125">

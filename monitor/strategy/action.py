@@ -14,6 +14,14 @@ from __future__ import annotations
 from monitor.config import POSITION_ZONE_BANDS
 
 
+_DRAWDOWN_STATUS_BANDS = (
+    (10.0, "normal_volatility", "正常波动", ""),
+    (20.0, "medium_adjustment", "中期调整", "⭐"),
+    (30.0, "low_opportunity", "低位机会", "⭐⭐"),
+    (float("inf"), "deep_drawdown", "深度回撤", "⭐⭐⭐"),
+)
+
+
 def classify_position_zone(range_position_pct: float | None) -> str:
     """
     纯价格位置分类，不含任何操作倾向。
@@ -32,6 +40,17 @@ def classify_position_zone(range_position_pct: float | None) -> str:
     if range_position_pct >= POSITION_ZONE_BANDS["low"]:
         return "low"
     return "extreme"
+
+
+def classify_drawdown_status(pct_from_high: float | None) -> dict:
+    """按距52周高点的回撤幅度生成展示状态，不参与原有投资策略计算。"""
+    if pct_from_high is None:
+        return {"key": "unknown", "label": "数据不足", "stars": ""}
+    drawdown = abs(min(float(pct_from_high), 0.0))
+    for upper, key, label, stars in _DRAWDOWN_STATUS_BANDS:
+        if drawdown < upper:
+            return {"key": key, "label": label, "stars": stars}
+    return {"key": "unknown", "label": "数据不足", "stars": ""}
 
 
 def decide_attention_level(position_zone: str, premium_level: str | None = None) -> str:
