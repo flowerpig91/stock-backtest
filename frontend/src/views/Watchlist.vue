@@ -9,6 +9,7 @@ import {
 
 const loading = ref(true)
 const submitting = ref(false)
+const initializingCode = ref('')
 const watchlist = ref<any[]>([])
 
 async function load() {
@@ -52,11 +53,28 @@ async function submit() {
   submitting.value = true
   try {
     await api.addWatchlist({ ...form })
-    ElMessage.success(editing.value ? '已更新监控标的' : '已加入关注列表')
+    ElMessage.success(editing.value ? '已更新监控标的' : '已加入关注列表，可点击“同步数据”补齐历史行情')
     dlg.value = false
     await load()
   } finally {
     submitting.value = false
+  }
+}
+
+async function initialize(row: any) {
+  initializingCode.value = row.code
+  try {
+    const result = await api.initializeWatchlist(row.code, 365)
+    if (result.status === 'completed') {
+      ElMessage.success(`${row.name} 数据同步完成`)
+    } else {
+      const historyError = result.steps?.history?.error
+      const scanError = result.steps?.market_scan?.error
+      ElMessage.warning(`部分数据同步完成：${historyError || scanError || '请稍后重试'}`)
+    }
+    await load()
+  } finally {
+    initializingCode.value = ''
   }
 }
 
@@ -99,6 +117,7 @@ onMounted(load)
       <div class="disclaimer">
         标记为 QDII 的标的会额外监控场内溢价——纳指、标普、日经这类跨境 ETF 常年存在溢价，
         高溢价时场内追买等于用高于净值的价格接盘，是长期投资者最容易踩的坑。
+        新增标的后可在操作栏点击“同步数据”，单独回补该标的近一年数据并刷新多周期位置。
       </div>
     </el-alert>
 
@@ -197,8 +216,11 @@ onMounted(load)
             <span v-else class="muted">暂无信号</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right">
+        <el-table-column label="操作" width="210" fixed="right">
           <template #default="{ row }">
+            <el-button link type="success" size="small"
+                       :loading="initializingCode === row.code"
+                       @click="initialize(row)">同步数据</el-button>
             <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button link type="danger" size="small" @click="remove(row)">移出</el-button>
           </template>

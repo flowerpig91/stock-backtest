@@ -84,6 +84,14 @@ MONITOR_DIR = ROOT_DIR / "monitor_data"
 MONITOR_DIR.mkdir(exist_ok=True)
 DB_PATH = MONITOR_DIR / "monitor.db"
 
+# SQLAlchemy 数据库地址。迁移期间留空时继续使用旧 SQLite；生产切换 MySQL 时
+# 建议通过 DATABASE_URL 环境变量覆盖，避免把数据库密码提交进仓库：
+# mysql+pymysql://etf_keep:password@127.0.0.1:3306/etf_keep?charset=utf8mb4
+DATABASE_URL_CONFIG = "mysql+pymysql://root:qwe123456@192.168.9.253:3307/stock?charset=utf8mb4"
+DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip() or (
+    f"sqlite:///{DB_PATH}"
+)
+
 # 本地开发需要用 Navicat 等外部工具临时查看数据库，因此关闭 WAL，使用兼容性
 # 更好的 DELETE journal mode。部署生产环境时建议改为 True，以提升并发读写能力。
 SQLITE_WAL_ENABLED = False

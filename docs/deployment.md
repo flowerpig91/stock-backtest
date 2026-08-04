@@ -37,6 +37,10 @@ TELEGRAM_CHAT_ID_CONFIG = "123456789"
 Navicat 等工具临时打开 SQLite 数据库。部署生产环境时建议改为 `True`，保持 WAL
 模式。
 
+生产环境也支持 MySQL。设置 `DATABASE_URL` 后系统使用 SQLAlchemy ORM 管理 MySQL
+表结构；SQLite 到 MySQL 的完整迁移步骤、校验和回滚方式见
+[MySQL 迁移说明](mysql_migration.md)。
+
 | 变量 | 必需性 | 说明 |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | 要用 TG 通知则必需 | Bot Token |
@@ -44,6 +48,7 @@ Navicat 等工具临时打开 SQLite 数据库。部署生产环境时建议改�
 | `ETF_ACCESS_TOKEN` | **绑非本机地址时必需** | Web 访问令牌，见下方安全说明 |
 | `ETF_HOST` | 可选 | 显式告诉程序监听地址（不设则从命令行参数推断） |
 | `ETF_DISABLE_SCHEDULER` | 可选 | 设为 `1` 时不启动定时任务（调试用） |
+| `DATABASE_URL` | 可选 | MySQL SQLAlchemy URL；不设时继续使用 SQLite |
 
 程序日志同时输出到控制台和 `logs/etf-keep.log`。每天零点自动归档为带日期的文件，
 例如 `etf-keep.log.2026-07-22`，默认保留最近 30 天；可在 `monitor/config.py`
@@ -114,7 +119,8 @@ sudo journalctl -u etf-keep -f
 
 2. **确认访问令牌已设**（绑 0.0.0.0 时）：启动日志里不应出现 `[安全] ⚠️` 警告。
 
-3. **确认数据库可写**：`monitor_data/monitor.db`，程序启动时会自动建表、补列（幂等）。
+3. **确认数据库可写**：SQLite 模式检查 `monitor_data/monitor.db`；MySQL 模式检查
+   `DATABASE_URL` 可连接且迁移报告为 `ok: true`。程序启动时会幂等创建 ORM 表。
 
 4. **收敛访问面**：即使有令牌，也建议用防火墙只放行自己的 IP，或走
    Cloudflare Tunnel / Tailscale 之类，把令牌当兜底而不是唯一防线。
@@ -141,7 +147,7 @@ python monitor.py --schedule      # 纯命令行的常驻定时器（不启 Web�
 
 ## 七、备份
 
-数据库是单个 SQLite 文件，直接复制即可；程序也内置了备份函数：
+SQLite 模式下数据库是单个文件，直接复制即可；程序也内置了备份函数：
 
 ```python
 from monitor import database as db
@@ -149,3 +155,6 @@ db.backup_db()   # → monitor_data/backup/etf_invest_YYYYMMDD.db
 ```
 
 因为开了 WAL 模式，冷备份时建议连 `.db-wal` 一起复制，或先停进程。
+
+MySQL 模式请使用 `mysqldump` 或云数据库快照。应用内 `backup_db()` 不会代替数据库
+服务器的备份能力。

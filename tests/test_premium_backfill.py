@@ -5,10 +5,26 @@ from unittest.mock import patch
 
 import pandas as pd
 
-from monitor.premium_backfill import NAV_SOURCE, SOURCE, backfill_nav_history, backfill_premium_history
+from monitor.premium_backfill import (
+    NAV_SOURCE, SOURCE, _fetch_unit_nav_history,
+    backfill_nav_history, backfill_premium_history,
+)
 
 
 class PremiumBackfillTests(unittest.TestCase):
+    @patch("monitor.premium_backfill._fetch_unit_nav_history_fallback")
+    @patch("akshare.fund_etf_fund_info_em")
+    def test_column_length_mismatch_uses_named_field_fallback(self, fetch, fallback):
+        fetch.side_effect = ValueError(
+            "Length mismatch: Expected axis has 14 elements, new values have 13 elements"
+        )
+        fallback.return_value = pd.DataFrame({
+            "净值日期": ["2026-08-01"], "单位净值": [1.23],
+        })
+        result = _fetch_unit_nav_history("588000", "20250801", "20260801")
+        self.assertEqual(float(result.iloc[0]["单位净值"]), 1.23)
+        fallback.assert_called_once_with("588000", "20250801", "20260801")
+
     @patch("monitor.premium_backfill.db.record_premium")
     @patch("akshare.fund_etf_fund_info_em")
     def test_non_qdii_backfill_records_only_unit_nav(self, nav_fetch, record):

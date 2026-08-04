@@ -71,6 +71,8 @@ export const api = {
 
   watchlist: () => get<any[]>('/watchlist'),
   addWatchlist: (body: object) => post<any>('/watchlist', body),
+  initializeWatchlist: (code: string, days = 365) =>
+    post<any>(`/watchlist/${code}/initialize`, undefined, { days }),
   removeWatchlist: (code: string) => http.delete(`/watchlist/${code}`).then((r) => r.data),
   etfInfo: () => get<any[]>('/etf-info'),
 

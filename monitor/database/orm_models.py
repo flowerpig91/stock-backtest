@@ -1,0 +1,495 @@
+"""ETF Keep ORM schema. Field names intentionally match the legacy SQLite DB."""
+from __future__ import annotations
+
+from sqlalchemy import Double, Index, Integer, String, Text, UniqueConstraint, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from monitor.database.orm_base import Base
+
+
+def s(length=64, **kwargs):
+    default = kwargs.get("default")
+    if default is not None and "server_default" not in kwargs:
+        escaped = str(default).replace("'", "''")
+        kwargs["server_default"] = text(f"'{escaped}'")
+    return mapped_column(String(length), **kwargs)
+
+
+class EtfInfoOrm(Base):
+    __tablename__ = "etf_info"
+    code: Mapped[str] = s(32, primary_key=True)
+    name: Mapped[str | None] = s(128, nullable=True)
+    market: Mapped[str | None] = s(32, nullable=True)
+    type: Mapped[str | None] = s(64, nullable=True)
+    index_name: Mapped[str | None] = s(128, nullable=True)
+    currency: Mapped[str | None] = s(16, nullable=True)
+    is_qdii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+
+class TradeLogOrm(Base):
+    __tablename__ = "trade_logs"
+    __table_args__ = (Index("idx_trade_code_date", "code", "date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    action: Mapped[str] = s(16)
+    shares: Mapped[float] = mapped_column(Double)
+    price: Mapped[float] = mapped_column(Double)
+    gross_amount: Mapped[float] = mapped_column(Double)
+    fee: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    net_amount: Mapped[float] = mapped_column(Double)
+    note: Mapped[str] = mapped_column(Text, default="")
+    plan_execution_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    execution_type: Mapped[str] = s(32, default="unclassified")
+
+
+class PositionSyncLogOrm(Base):
+    __tablename__ = "position_sync_logs"
+    __table_args__ = (Index("idx_sync_code_date", "code", "date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    shares: Mapped[float] = mapped_column(Double)
+    avg_cost: Mapped[float] = mapped_column(Double)
+    source: Mapped[str] = s(32, default="manual_sync")
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class PortfolioOrm(Base):
+    __tablename__ = "portfolio"
+    code: Mapped[str] = s(32, primary_key=True)
+    shares: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    avg_cost: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    cost_method: Mapped[str] = s(32, default="weighted")
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class AccountFundOrm(Base):
+    __tablename__ = "account_funds"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    change_type: Mapped[str] = s(32)
+    amount: Mapped[float] = mapped_column(Double)
+    balance: Mapped[float] = mapped_column(Double)
+    source_type: Mapped[str] = s(32)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class PortfolioSnapshotOrm(Base):
+    __tablename__ = "portfolio_snapshots"
+    __table_args__ = (UniqueConstraint("date", name="uq_snapshot_date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    total_asset: Mapped[float | None] = mapped_column(Double, nullable=True)
+    stock_value: Mapped[float | None] = mapped_column(Double, nullable=True)
+    stock_cost: Mapped[float | None] = mapped_column(Double, nullable=True)
+    cash: Mapped[float | None] = mapped_column(Double, nullable=True)
+    position_ratio: Mapped[float | None] = mapped_column(Double, nullable=True)
+    profit_loss: Mapped[float | None] = mapped_column(Double, nullable=True)
+    profit_rate: Mapped[float | None] = mapped_column(Double, nullable=True)
+    max_drawdown: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class AssetAllocationOrm(Base):
+    __tablename__ = "asset_allocation"
+    code: Mapped[str] = s(32, primary_key=True)
+    category: Mapped[str | None] = s(64, nullable=True)
+    target_weight: Mapped[float] = mapped_column(Double)
+    max_weight: Mapped[float | None] = mapped_column(Double, nullable=True)
+    min_weight: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class CashPlanOrm(Base):
+    __tablename__ = "cash_plan"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    min_cash: Mapped[float | None] = mapped_column(Double, nullable=True)
+    monthly_invest_amount: Mapped[float | None] = mapped_column(Double, nullable=True)
+    emergency_months: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class StrategyConfigOrm(Base):
+    __tablename__ = "strategy_config"
+    __table_args__ = (UniqueConstraint("strategy_name", "param_name", name="uq_strategy_param"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    strategy_name: Mapped[str] = s(64)
+    param_name: Mapped[str] = s(64)
+    param_value: Mapped[float] = mapped_column(Double)
+
+
+class InvestmentPlanOrm(Base):
+    __tablename__ = "investment_plan"
+    code: Mapped[str] = s(32, primary_key=True)
+    frequency: Mapped[str] = s(16, default="weekly")
+    normal_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    boost_ratio: Mapped[float] = mapped_column(Double, default=1.5, server_default=text("1.5"))
+    weekday: Mapped[str | None] = s(16, nullable=True)
+    status: Mapped[str] = s(16, default="active")
+    start_date: Mapped[str | None] = s(10, nullable=True)
+
+
+class InvestmentBudgetOrm(Base):
+    __tablename__ = "investment_budget"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    period: Mapped[str] = s(7, unique=True)
+    planned_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    actual_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    status: Mapped[str] = s(16, default="active")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class PlanExecutionOrm(Base):
+    __tablename__ = "plan_execution"
+    __table_args__ = (UniqueConstraint("code", "scheduled_date", name="uq_execution_code_date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = s(32)
+    scheduled_date: Mapped[str] = s(10)
+    window_end: Mapped[str] = s(10)
+    planned_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    suggested_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    action: Mapped[str] = s(32, default="base")
+    status: Mapped[str] = s(16, default="pending")
+    lifecycle_status: Mapped[str] = s(16, default="active")
+    actual_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    available_cash_snapshot: Mapped[float | None] = mapped_column(Double, nullable=True)
+    min_cash_snapshot: Mapped[float | None] = mapped_column(Double, nullable=True)
+    coverage_month_snapshot: Mapped[float | None] = mapped_column(Double, nullable=True)
+    capacity_status: Mapped[str | None] = s(32, nullable=True)
+    funding_budget_amount: Mapped[float | None] = mapped_column(Double, nullable=True)
+    rule_suggested_amount: Mapped[float | None] = mapped_column(Double, nullable=True)
+    advice_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    advice_generated_at: Mapped[str | None] = s(32, nullable=True)
+    budget_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    execution_note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class DcaCheckinOrm(Base):
+    __tablename__ = "dca_checkin"
+    __table_args__ = (Index("idx_checkin_code_date", "code", "date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    status: Mapped[str] = s(16, default="UNKNOWN")
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class EtfPriceHistoryOrm(Base):
+    __tablename__ = "etf_price_history"
+    __table_args__ = (Index("idx_price_code_date", "code", "date"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[str] = s(32)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    price: Mapped[float | None] = mapped_column(Double, nullable=True)
+    pct_from_high: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class RangeMetricOrm(Base):
+    __tablename__ = "range_metrics"
+    __table_args__ = (UniqueConstraint("date", "code", "range_type", name="uq_range_metric"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    range_type: Mapped[str] = s(16)
+    high: Mapped[float | None] = mapped_column(Double, nullable=True)
+    high_date: Mapped[str | None] = s(10, nullable=True)
+    low: Mapped[float | None] = mapped_column(Double, nullable=True)
+    low_date: Mapped[str | None] = s(10, nullable=True)
+    current: Mapped[float | None] = mapped_column(Double, nullable=True)
+    pct_from_high: Mapped[float | None] = mapped_column(Double, nullable=True)
+    pct_above_low: Mapped[float | None] = mapped_column(Double, nullable=True)
+    position_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class PremiumHistoryOrm(Base):
+    __tablename__ = "premium_history"
+    __table_args__ = (
+        UniqueConstraint("code", "date", name="uq_premium_code_date"),
+        Index("idx_premium_code_date", "code", "date"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    market_price: Mapped[float | None] = mapped_column(Double, nullable=True)
+    iopv: Mapped[float | None] = mapped_column(Double, nullable=True)
+    unit_nav: Mapped[float | None] = mapped_column(Double, nullable=True)
+    premium_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
+    level: Mapped[str | None] = s(32, nullable=True)
+    source: Mapped[str | None] = s(64, nullable=True)
+    data_status: Mapped[str] = s(32, default="ok")
+    avg_180: Mapped[float | None] = mapped_column(Double, nullable=True)
+    median_180: Mapped[float | None] = mapped_column(Double, nullable=True)
+    p75_180: Mapped[float | None] = mapped_column(Double, nullable=True)
+    p90_180: Mapped[float | None] = mapped_column(Double, nullable=True)
+    percentile_180: Mapped[float | None] = mapped_column(Double, nullable=True)
+    created_at: Mapped[str | None] = s(32, nullable=True)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class QdiiPremiumThresholdOrm(Base):
+    __tablename__ = "qdii_premium_thresholds"
+    code: Mapped[str] = s(32, primary_key=True)
+    warning: Mapped[float] = mapped_column(Double)
+    high: Mapped[float] = mapped_column(Double)
+    extreme: Mapped[float] = mapped_column(Double)
+
+
+class OvernightReferenceOrm(Base):
+    __tablename__ = "overnight_reference"
+    __table_args__ = (UniqueConstraint("date", "benchmark", name="uq_overnight"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    benchmark: Mapped[str] = s(32)
+    change_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
+
+
+class WatchlistOrm(Base):
+    __tablename__ = "watchlist"
+    code: Mapped[str] = s(32, primary_key=True)
+    name: Mapped[str | None] = s(128, nullable=True)
+    region: Mapped[str | None] = s(32, nullable=True)
+    qdii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+
+
+class MarketStateDailyOrm(Base):
+    __tablename__ = "market_state_daily"
+    date: Mapped[str] = s(10, primary_key=True)
+    market_state: Mapped[str] = s(32)
+    note: Mapped[str] = mapped_column(Text, default="")
+
+
+class DailyPositionReportOrm(Base):
+    __tablename__ = "daily_position_report"
+    __table_args__ = (UniqueConstraint("date", "code", name="uq_daily_report"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = s(10)
+    code: Mapped[str] = s(32)
+    name: Mapped[str | None] = s(128, nullable=True)
+    current_price: Mapped[float | None] = mapped_column(Double, nullable=True)
+    price_status: Mapped[str] = s(32)
+    range_position_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
+    position_zone: Mapped[str | None] = s(32, nullable=True)
+    attention_level: Mapped[str | None] = s(32, nullable=True)
+    valuation_status: Mapped[str | None] = s(32, nullable=True)
+    valuation_source: Mapped[str | None] = s(64, nullable=True)
+    valuation_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rule_name: Mapped[str | None] = s(128, nullable=True)
+    signal_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    strategy_version: Mapped[str | None] = s(32, nullable=True)
+
+
+class SignalHistoryOrm(Base):
+    __tablename__ = "signal_history"
+    __table_args__ = (Index("idx_signal_code_ts", "code", "ts"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[str] = s(32)
+    code: Mapped[str] = s(32)
+    signal_type: Mapped[str] = s(32)
+    level: Mapped[str | None] = s(32, nullable=True)
+    signal_value: Mapped[float | None] = mapped_column(Double, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    viewed_at: Mapped[str | None] = s(32, nullable=True)
+    handled_at: Mapped[str | None] = s(32, nullable=True)
+    strategy_version: Mapped[str | None] = s(32, nullable=True)
+
+
+class NotificationLogOrm(Base):
+    __tablename__ = "notification_log"
+    __table_args__ = (UniqueConstraint("code", "signal_type", name="uq_notification"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = s(32)
+    signal_type: Mapped[str] = s(32)
+    last_send_time: Mapped[str] = s(32)
+
+
+class SystemConfigOrm(Base):
+    __tablename__ = "system_config"
+    key: Mapped[str] = s(128, primary_key=True)
+    value: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+ORM_MODELS = [
+    EtfInfoOrm, TradeLogOrm, PositionSyncLogOrm, PortfolioOrm, AccountFundOrm,
+    PortfolioSnapshotOrm, AssetAllocationOrm, CashPlanOrm, StrategyConfigOrm,
+    InvestmentPlanOrm, InvestmentBudgetOrm, PlanExecutionOrm, DcaCheckinOrm,
+    EtfPriceHistoryOrm, RangeMetricOrm, PremiumHistoryOrm,
+    QdiiPremiumThresholdOrm, OvernightReferenceOrm, WatchlistOrm,
+    MarketStateDailyOrm, DailyPositionReportOrm, SignalHistoryOrm,
+    NotificationLogOrm, SystemConfigOrm,
+]
+
+MODEL_BY_TABLE = {model.__tablename__: model for model in ORM_MODELS}
+
+# MySQL schema comments.  Keeping them beside the ORM metadata ensures fresh
+# databases and the comment synchronization tool share exactly one definition.
+TABLE_COMMENTS = {
+    "etf_info": "ETF基础信息",
+    "trade_logs": "真实交易流水",
+    "position_sync_logs": "外部持仓同步记录",
+    "portfolio": "当前持仓计算缓存",
+    "account_funds": "投资账户现金流水",
+    "portfolio_snapshots": "投资组合资产快照",
+    "asset_allocation": "ETF目标资产配置",
+    "cash_plan": "现金安全规划",
+    "strategy_config": "策略参数配置",
+    "investment_plan": "长期定投计划",
+    "investment_budget": "投资账户月度入金计划",
+    "plan_execution": "定投计划执行实例与建议快照",
+    "dca_checkin": "旧版定投打卡兼容记录",
+    "etf_price_history": "ETF历史价格记录",
+    "range_metrics": "ETF多周期价格区间指标",
+    "premium_history": "QDII场内溢价与单位净值历史",
+    "qdii_premium_thresholds": "QDII ETF个性化溢价阈值",
+    "overnight_reference": "隔夜外盘基准参考",
+    "watchlist": "启用的ETF关注列表",
+    "market_state_daily": "每日整体市场状态",
+    "daily_position_report": "ETF每日市场位置报告",
+    "signal_history": "资产级市场信号历史",
+    "notification_log": "通知发送降噪记录",
+    "system_config": "非敏感系统键值配置",
+}
+
+COMMON_COLUMN_COMMENTS = {
+    "id": "自增主键",
+    "date": "业务日期，格式YYYY-MM-DD",
+    "ts": "记录时间",
+    "code": "ETF代码",
+    "name": "ETF名称",
+    "market": "所属市场",
+    "type": "ETF类型",
+    "index_name": "跟踪指数名称",
+    "currency": "计价币种",
+    "is_qdii": "是否QDII ETF：1是，0否",
+    "action": "业务动作或建议动作",
+    "shares": "成交或持仓份额",
+    "price": "成交或市场价格",
+    "gross_amount": "成交金额，不含手续费",
+    "fee": "交易手续费",
+    "net_amount": "交易产生的实际现金变动绝对额",
+    "note": "备注",
+    "plan_execution_id": "关联的计划执行实例ID",
+    "execution_type": "交易来源分类",
+    "avg_cost": "持仓平均成本",
+    "source": "数据来源",
+    "cost_method": "持仓成本计算方法",
+    "updated_at": "最后更新时间",
+    "created_at": "创建时间",
+    "change_type": "现金变动类型",
+    "amount": "发生金额",
+    "balance": "变动后的现金余额",
+    "source_type": "现金流水来源类型",
+    "total_asset": "总资产金额",
+    "stock_value": "ETF持仓市值",
+    "stock_cost": "ETF持仓成本",
+    "cash": "投资账户现金",
+    "position_ratio": "权益资产占总资产比例",
+    "profit_loss": "持仓浮动盈亏",
+    "profit_rate": "持仓浮动收益率",
+    "max_drawdown": "相对历史资产峰值的最大回撤",
+    "category": "资产大类",
+    "target_weight": "权益内部目标配置比例",
+    "max_weight": "允许的最大配置比例",
+    "min_weight": "允许的最小配置比例",
+    "min_cash": "最低现金安全垫",
+    "monthly_invest_amount": "旧版月度投入参数，仅兼容保留",
+    "emergency_months": "现金安全评估周期月数",
+    "strategy_name": "策略名称",
+    "param_name": "策略参数名称",
+    "param_value": "策略参数值",
+    "frequency": "计划频率：weekly或monthly",
+    "normal_amount": "单次基础定投金额",
+    "boost_ratio": "增强定投倍率",
+    "weekday": "每周执行日或每月执行日配置",
+    "status": "当前状态",
+    "start_date": "计划创建或生效日期",
+    "period": "预算月份，格式YYYY-MM",
+    "planned_amount": "基础计划金额",
+    "actual_amount": "关联计划交易的实际执行金额",
+    "scheduled_date": "计划执行日期",
+    "window_end": "允许关联交易的执行窗口结束日期",
+    "suggested_amount": "资金限制后的最终建议金额",
+    "lifecycle_status": "执行实例生命周期状态",
+    "available_cash_snapshot": "生成建议时的可投资现金快照",
+    "min_cash_snapshot": "生成建议时的现金安全垫快照",
+    "coverage_month_snapshot": "生成建议时的静态现金覆盖月数",
+    "capacity_status": "生成建议时的资金能力状态",
+    "funding_budget_amount": "统一分配给本实例的资金预算",
+    "rule_suggested_amount": "市场与仓位规则计算的建议金额",
+    "advice_reason": "建议金额及动作的文字原因",
+    "advice_generated_at": "建议生成时间",
+    "budget_id": "关联的月度入金计划ID",
+    "execution_note": "计划执行备注",
+    "pct_from_high": "当前价距离周期高点的百分比",
+    "range_type": "周期类型，如60d、120d、250d、52w",
+    "high": "周期最高价格",
+    "high_date": "周期最高价日期",
+    "low": "周期最低价格",
+    "low_date": "周期最低价日期",
+    "current": "计算指标时的当前价格",
+    "pct_above_low": "当前价距离周期低点的涨幅",
+    "position_pct": "当前价在周期高低区间的位置比例",
+    "market_price": "ETF场内交易价格",
+    "iopv": "盘中参考基金净值IOPV",
+    "unit_nav": "基金单位净值",
+    "premium_pct": "场内价格相对净值的溢价率",
+    "level": "风险或机会等级",
+    "data_status": "数据完整性状态",
+    "avg_180": "近180日溢价平均值",
+    "median_180": "近180日溢价中位数",
+    "p75_180": "近180日溢价P75",
+    "p90_180": "近180日溢价P90",
+    "percentile_180": "当前溢价在近180日的历史分位",
+    "warning": "关注状态绝对溢价上限",
+    "extreme": "极端风险绝对溢价阈值",
+    "benchmark": "隔夜参考指数代码",
+    "change_pct": "涨跌幅百分比",
+    "region": "标的所属区域",
+    "qdii": "是否需要QDII溢价监控：1是，0否",
+    "market_state": "整体市场状态",
+    "current_price": "报告生成时的当前价格",
+    "price_status": "价格数据状态",
+    "range_position_pct": "价格在观察区间内的位置比例",
+    "position_zone": "价格位置区域",
+    "attention_level": "市场关注等级",
+    "valuation_status": "估值或配置状态",
+    "valuation_source": "估值判断数据来源",
+    "valuation_note": "估值判断说明",
+    "rule_name": "匹配的策略规则名称",
+    "signal_reason": "信号生成原因",
+    "strategy_version": "生成记录时使用的策略版本",
+    "signal_type": "信号类型",
+    "signal_value": "信号触发数值",
+    "reason": "信号原因",
+    "viewed_at": "用户查看时间，仅表示已读",
+    "handled_at": "旧版处理时间，仅兼容保留",
+    "last_send_time": "最近一次通知发送时间",
+    "key": "配置键",
+    "value": "配置值",
+}
+
+COLUMN_COMMENT_OVERRIDES = {
+    "investment_budget": {
+        "planned_amount": "本月计划向投资账户新增的资金",
+        "actual_amount": "本月实际新增至投资账户的资金",
+        "status": "入金计划状态：active或closed",
+    },
+    "plan_execution": {
+        "action": "建议动作：base、enhance或wait",
+        "status": "执行状态：pending、completed、waited、missed或skipped",
+    },
+    "dca_checkin": {"status": "旧版打卡状态"},
+    "premium_history": {"source": "溢价或净值数据来源"},
+    "signal_history": {"level": "信号关注等级"},
+}
+
+for _model in ORM_MODELS:
+    _table = _model.__table__
+    _table.comment = TABLE_COMMENTS[_table.name]
+    _overrides = COLUMN_COMMENT_OVERRIDES.get(_table.name, {})
+    for _column in _table.columns:
+        _column.comment = _overrides.get(
+            _column.name, COMMON_COLUMN_COMMENTS[_column.name]
+        )

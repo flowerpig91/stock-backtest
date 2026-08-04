@@ -4,7 +4,7 @@
 对外只暴露一个接口：get_data(symbol, start, end)
 内部根据资产画像自动选择数据源：
   - yfinance : 美股、港股（.HK 后缀）
-  - akshare  : A股 ETF（6位数字代码）
+  - akshare  : A股 ETF（6位数字代码，失败时自动降级到 BaoStock）
 
 两种数据源都会：
   1. 检查本地缓存（data/{symbol}_{start}_{end}.csv）
@@ -117,14 +117,14 @@ def _load_akshare(symbol: str, start: str, end: str) -> pd.DataFrame:
     日期格式：YYYYMMDD
     返回列：日期, 开盘, 收盘, 最高, 最低, 成交量 → 统一映射到英文列名
 
-    如果 akshare 未安装，给出清晰的安装提示后退出。
+    AkShare 是主数据源；接口限流、网络失败、空数据或字段异常时，
+    自动降级到 BaoStock。两个数据源共用同一份标准 OHLCV 缓存。
     """
     try:
         import akshare as ak
     except ImportError:
-        print("[错误] akshare 未安装，A股ETF数据需要它。", file=sys.stderr)
-        print("[提示] 请运行：pip install akshare", file=sys.stderr)
-        sys.exit(1)
+        print("[警告] akshare 未安装，尝试使用 BaoStock 获取A股ETF行情。", file=sys.stderr)
+        return _load_baostock(symbol, start, end)
 
     cache_file = DATA_DIR / f"{symbol}_{start}_{end}.csv"
 
@@ -151,16 +151,13 @@ def _load_akshare(symbol: str, start: str, end: str) -> pd.DataFrame:
             what=f"下载 {symbol} 行情",
         )
     except Exception as e:
-        print(f"[错误] AkShare 下载失败：{e}", file=sys.stderr)
-        print("[提示] 确认：1) ETF代码正确（6位数字）  2) 网络/代理正常"
-              "（本地代理如 Clash 未开启会导致连接失败）  3) akshare 版本最新"
-              "  4) 连接被反复断开多为东方财富限流，稍等片刻再运行即可", file=sys.stderr)
-        sys.exit(1)
+        print(f"[警告] AkShare 下载失败：{e}", file=sys.stderr)
+        print(f"[数据] 正在切换 BaoStock 备用源：{symbol}", file=sys.stderr)
+        return _load_baostock(symbol, start, end)
 
     if raw is None or raw.empty:
-        print(f"[错误] AkShare 未返回 {symbol} 的数据。", file=sys.stderr)
-        print("[提示] 确认代码是否为A股ETF（如 510300），该ETF在指定区间是否已上市", file=sys.stderr)
-        sys.exit(1)
+        print(f"[警告] AkShare 未返回 {symbol} 的数据，切换 BaoStock 备用源。", file=sys.stderr)
+        return _load_baostock(symbol, start, end)
 
     # akshare 返回中文列名，映射到标准列名
     col_map = {"日期": "Date", "开盘": "Open", "收盘": "Close",
@@ -175,8 +172,8 @@ def _load_akshare(symbol: str, start: str, end: str) -> pd.DataFrame:
     # 提取标准列，丢弃其余列（涨跌幅、换手率等）
     available = [c for c in ["Open", "High", "Low", "Close", "Volume"] if c in raw.columns]
     if len(available) < 5:
-        print(f"[错误] AkShare 返回的列不完整：{list(raw.columns)}", file=sys.stderr)
-        sys.exit(1)
+        print(f"[警告] AkShare 返回列不完整，切换 BaoStock：{list(raw.columns)}", file=sys.stderr)
+        return _load_baostock(symbol, start, end)
 
     df = raw[["Open", "High", "Low", "Close", "Volume"]].copy()
     df = df.apply(pd.to_numeric, errors="coerce")
@@ -186,6 +183,76 @@ def _load_akshare(symbol: str, start: str, end: str) -> pd.DataFrame:
     df.to_csv(cache_file)
     print(f"[数据] 已缓存至：{cache_file.name}")
 
+    return _validate(df, symbol)
+
+
+def _baostock_code(symbol: str) -> str:
+    """把六位证券代码转换成 BaoStock 使用的交易所代码。"""
+    if not (symbol.isdigit() and len(symbol) == 6):
+        raise ValueError(f"BaoStock 仅支持六位A股证券代码：{symbol}")
+    # 上交所基金/指数主要以 5、6 开头；其余按深交所处理。
+    exchange = "sh" if symbol.startswith(("5", "6")) else "sz"
+    return f"{exchange}.{symbol}"
+
+
+def _load_baostock(symbol: str, start: str, end: str) -> pd.DataFrame:
+    """通过 BaoStock 获取A股 ETF 前复权日线，作为 AkShare 的备用源。"""
+    try:
+        import baostock as bs
+    except ImportError as exc:
+        raise RuntimeError(
+            "AkShare 行情不可用，且未安装 BaoStock；请执行 pip install baostock"
+        ) from exc
+
+    cache_file = DATA_DIR / f"{symbol}_{start}_{end}.csv"
+    if cache_file.exists():
+        print(f"[数据] 从本地缓存加载：{cache_file.name}")
+        return _read_cache(cache_file, symbol)
+
+    code = _baostock_code(symbol)
+    print(f"[数据] 正在从 BaoStock 下载 {symbol}（{start} ~ {end}）...")
+    login_result = bs.login()
+    if login_result.error_code != "0":
+        raise RuntimeError(f"BaoStock 登录失败：{login_result.error_msg}")
+
+    try:
+        result = bs.query_history_k_data_plus(
+            code,
+            "date,open,high,low,close,volume",
+            start_date=start,
+            end_date=end,
+            frequency="d",
+            adjustflag="2",  # 前复权，与 AkShare adjust='qfq' 保持一致
+        )
+        if result.error_code != "0":
+            raise RuntimeError(f"BaoStock 查询失败：{result.error_msg}")
+
+        rows = []
+        while result.next():
+            rows.append(result.get_row_data())
+    finally:
+        bs.logout()
+
+    if not rows:
+        raise RuntimeError(f"BaoStock 未返回 {symbol} 在指定区间内的行情")
+
+    raw = pd.DataFrame(rows, columns=result.fields)
+    raw = raw.rename(columns={
+        "date": "Date", "open": "Open", "high": "High",
+        "low": "Low", "close": "Close", "volume": "Volume",
+    })
+    raw["Date"] = pd.to_datetime(raw["Date"], errors="coerce")
+    raw = raw.set_index("Date")
+    df = raw[["Open", "High", "Low", "Close", "Volume"]].apply(
+        pd.to_numeric, errors="coerce"
+    )
+    df.dropna(inplace=True)
+    if df.empty:
+        raise RuntimeError(f"BaoStock 返回的 {symbol} 行情无法解析")
+
+    print(f"[数据] BaoStock 下载成功，共 {len(df)} 个交易日。")
+    df.to_csv(cache_file)
+    print(f"[数据] 已缓存至：{cache_file.name}")
     return _validate(df, symbol)
 
 

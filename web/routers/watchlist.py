@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import date as _date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from monitor import database as db
 from web.schemas import WatchlistIn
@@ -22,6 +22,55 @@ def add_watchlist(body: WatchlistIn) -> dict:
     db.upsert_etf_info(body.code, body.name, body.market, body.type,
                        body.index_name, body.currency, body.qdii)
     return _enrich(db.get_watch_item(body.code))
+
+
+@router.post("/watchlist/{code}/initialize")
+def initialize_watchlist_data(
+    code: str, days: int = Query(default=365, ge=30, le=365)
+) -> dict:
+    """Initialize history and today's market facts for one newly watched ETF.
+
+    This deliberately does not create an investment plan or target allocation:
+    those are user decisions, not market-data initialization.
+    """
+    if code not in db.watchlist_codes():
+        raise HTTPException(404, f"{code} 不在关注列表中")
+    item = db.get_watch_item(code)
+    steps: dict[str, dict] = {}
+
+    try:
+        from monitor.premium_backfill import (
+            backfill_nav_history, backfill_premium_history,
+        )
+        steps["history"] = (
+            backfill_premium_history(code, days)
+            if item.get("qdii") else backfill_nav_history(code, days)
+        )
+    except Exception as exc:  # noqa: BLE001 - return partial initialization details
+        steps["history"] = {"ok": False, "error": str(exc)}
+
+    try:
+        from monitor.scan import run_scan
+        result = run_scan(codes=[code], record=True, notify=False)
+        scan_item = next(
+            (row for row in result.get("items", []) if row.get("code") == code), None
+        )
+        steps["market_scan"] = {
+            "ok": scan_item is not None,
+            "as_of": result.get("as_of"),
+            "item": scan_item,
+        }
+    except Exception as exc:  # noqa: BLE001
+        steps["market_scan"] = {"ok": False, "error": str(exc)}
+
+    history_ok = "error" not in steps["history"]
+    scan_ok = bool(steps["market_scan"].get("ok"))
+    return {
+        "code": code,
+        "status": "completed" if history_ok and scan_ok else "partial",
+        "steps": steps,
+        "note": "市场数据已初始化；定投计划和目标仓位仍需用户自行配置。",
+    }
 
 
 @router.delete("/watchlist/{code}")

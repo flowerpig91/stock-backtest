@@ -12,9 +12,75 @@ SOURCE = "akshare_close_unit_nav"
 NAV_SOURCE = "akshare_unit_nav"
 
 
+def _fetch_unit_nav_history(code: str, start_arg: str, end_arg: str):
+    """Fetch ETF unit NAV with a schema-tolerant Eastmoney fallback.
+
+    AkShare currently assigns a fixed 13-column schema, while Eastmoney added
+    the FHSP field and now returns 14 columns for some ETFs (for example
+    588000).  Keep AkShare as the primary provider but parse named JSON fields
+    when that upstream schema mismatch occurs.
+    """
+    import akshare as ak
+
+    try:
+        return ak.fund_etf_fund_info_em(
+            fund=code, start_date=start_arg, end_date=end_arg
+        )
+    except ValueError as exc:
+        message = str(exc)
+        if "Length mismatch" not in message and "axis has" not in message:
+            raise
+        logger.warning("AkShare净值字段变化，改用原始字段解析：%s %s", code, message)
+        return _fetch_unit_nav_history_fallback(code, start_arg, end_arg)
+
+
+def _fetch_unit_nav_history_fallback(code: str, start_arg: str, end_arg: str):
+    import math
+    import time
+
+    import pandas as pd
+    import requests
+
+    url = "https://api.fund.eastmoney.com/f10/lsjz"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 Chrome/120 Safari/537.36",
+        "Referer": f"https://fundf10.eastmoney.com/jjjz_{code}.html",
+    }
+    page_size = 100
+    params = {
+        "fundCode": code,
+        "pageIndex": 1,
+        "pageSize": page_size,
+        "startDate": f"{start_arg[:4]}-{start_arg[4:6]}-{start_arg[6:]}",
+        "endDate": f"{end_arg[:4]}-{end_arg[4:6]}-{end_arg[6:]}",
+        "_": round(time.time() * 1000),
+    }
+    response = requests.get(url, params=params, headers=headers, timeout=20)
+    response.raise_for_status()
+    payload = response.json()
+    total_pages = max(1, math.ceil(int(payload.get("TotalCount") or 0) / page_size))
+    records = list((payload.get("Data") or {}).get("LSJZList") or [])
+    for page in range(2, total_pages + 1):
+        params["pageIndex"] = page
+        response = requests.get(url, params=params, headers=headers, timeout=20)
+        response.raise_for_status()
+        page_payload = response.json()
+        records.extend((page_payload.get("Data") or {}).get("LSJZList") or [])
+    if not records:
+        return pd.DataFrame(columns=["净值日期", "单位净值"])
+    # Parse by stable API keys instead of assigning names by column count.
+    rows = pd.DataFrame({
+        "净值日期": [record.get("FSRQ") for record in records],
+        "单位净值": [record.get("DWJZ") for record in records],
+    })
+    rows["净值日期"] = pd.to_datetime(rows["净值日期"], errors="coerce").dt.date
+    rows["单位净值"] = pd.to_numeric(rows["单位净值"], errors="coerce")
+    return rows.dropna().sort_values("净值日期", ignore_index=True)
+
+
 def sync_recent_unit_navs(codes: list[str], days: int = 14) -> dict:
     """增量同步最近已公布的单位净值；单只失败不会中断完整定时扫描。"""
-    import akshare as ak
     import pandas as pd
 
     from src.net import call_with_retry
@@ -27,8 +93,7 @@ def sync_recent_unit_navs(codes: list[str], days: int = 14) -> dict:
     for code in codes:
         try:
             navs = call_with_retry(
-                lambda code=code: ak.fund_etf_fund_info_em(
-                    fund=code, start_date=start_arg, end_date=end_arg),
+                lambda code=code: _fetch_unit_nav_history(code, start_arg, end_arg),
                 what=f"同步 {code} 最近单位净值",
             )
             if navs is None or navs.empty:
@@ -57,7 +122,6 @@ def sync_recent_unit_navs(codes: list[str], days: int = 14) -> dict:
 
 def backfill_nav_history(code: str, days: int = 183) -> dict:
     """非 QDII ETF 只回补单位净值，不计算没有业务意义的场内溢价。"""
-    import akshare as ak
     import pandas as pd
 
     from src.net import call_with_retry
@@ -66,8 +130,7 @@ def backfill_nav_history(code: str, days: int = 183) -> dict:
     start = end - timedelta(days=days - 1)
     start_arg, end_arg = start.strftime("%Y%m%d"), end.strftime("%Y%m%d")
     navs = call_with_retry(
-        lambda: ak.fund_etf_fund_info_em(
-            fund=code, start_date=start_arg, end_date=end_arg),
+        lambda: _fetch_unit_nav_history(code, start_arg, end_arg),
         what=f"获取 {code} 历史单位净值")
     if navs is None or navs.empty:
         raise ValueError("历史单位净值为空")
@@ -105,7 +168,7 @@ def backfill_premium_history(code: str, days: int = 183) -> dict:
                                     start_date=start_arg, end_date=end_arg, adjust=""),
         what=f"获取 {code} 历史场内收盘价")
     navs = call_with_retry(
-        lambda: ak.fund_etf_fund_info_em(fund=code, start_date=start_arg, end_date=end_arg),
+        lambda: _fetch_unit_nav_history(code, start_arg, end_arg),
         what=f"获取 {code} 历史单位净值")
 
     if prices is None or prices.empty:

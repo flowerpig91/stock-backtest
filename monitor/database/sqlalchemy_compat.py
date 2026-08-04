@@ -1,0 +1,116 @@
+"""Small DB-API shaped adapter for legacy repository queries.
+
+New schema ownership is SQLAlchemy ORM.  This adapter keeps the existing
+repository/service API operational during the staged MySQL migration, while
+queries are incrementally moved to ORM expressions.
+"""
+from __future__ import annotations
+
+import re
+from contextlib import contextmanager
+
+from sqlalchemy import text
+
+from monitor.database.orm_base import get_engine
+
+
+class ResultAdapter:
+    def __init__(self, result):
+        self._result = result
+        self.lastrowid = getattr(result, "lastrowid", None)
+
+    def fetchone(self):
+        return self._result.mappings().fetchone() if self._result.returns_rows else None
+
+    def fetchall(self):
+        return self._result.mappings().fetchall() if self._result.returns_rows else []
+
+    def __iter__(self):
+        if not self._result.returns_rows:
+            return iter(())
+        return iter(self._result.mappings())
+
+
+def _mysql_upsert(sql: str) -> str:
+    match = re.search(
+        r"\s+ON\s+CONFLICT\s*\([^)]*\)\s+DO\s+UPDATE\s+SET\s+(.+)$",
+        sql, flags=re.IGNORECASE | re.DOTALL,
+    )
+    if not match:
+        return sql
+    assignments = re.sub(
+        r"excluded\.([A-Za-z_][A-Za-z0-9_]*)",
+        r"VALUES(\1)", match.group(1), flags=re.IGNORECASE,
+    )
+    return sql[:match.start()] + " ON DUPLICATE KEY UPDATE " + assignments
+
+
+def _translate_sql(sql: str, dialect: str) -> str:
+    if dialect != "mysql":
+        return sql
+    translated = re.sub(
+        r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT IGNORE INTO",
+        sql, flags=re.IGNORECASE,
+    )
+    translated = _mysql_upsert(translated)
+    # `key` is a MySQL reserved word; this table predates the MySQL backend.
+    translated = re.sub(
+        r"system_config\s*\(\s*key\s*,", "system_config (`key`,",
+        translated, flags=re.IGNORECASE,
+    )
+    translated = re.sub(
+        r"\bWHERE\s+key\s*=", "WHERE `key`=", translated, flags=re.IGNORECASE,
+    )
+    translated = re.sub(
+        r"\bSELECT\s+key\s*,\s*value\s+FROM\s+system_config\b",
+        "SELECT `key`,value FROM system_config", translated, flags=re.IGNORECASE,
+    )
+    translated = re.sub(
+        r"date\((:p[0-9]+),\s*'-([0-9]+) days'\)",
+        r"DATE_SUB(\1, INTERVAL \2 DAY)", translated, flags=re.IGNORECASE,
+    )
+    translated = re.sub(
+        r"date\('now',\s*(:p[0-9]+)\)",
+        r"DATE_ADD(CURDATE(), INTERVAL \1 DAY)", translated, flags=re.IGNORECASE,
+    )
+    return translated
+
+
+def _bind_qmarks(sql: str, params) -> tuple[str, dict]:
+    values = list(params or ())
+    index = 0
+
+    def replace(_match):
+        nonlocal index
+        name = f"p{index}"
+        index += 1
+        return f":{name}"
+
+    bound_sql = re.sub(r"\?", replace, sql)
+    if index != len(values):
+        raise ValueError(f"SQL parameter mismatch: expected {index}, got {len(values)}")
+    return bound_sql, {f"p{i}": value for i, value in enumerate(values)}
+
+
+class ConnectionAdapter:
+    def __init__(self, connection):
+        self._connection = connection
+        self._dialect = connection.dialect.name
+
+    def execute(self, sql, params=()):
+        translated, bindings = _bind_qmarks(str(sql), params)
+        if self._dialect == "mysql":
+            # Legacy date('now', ?) parameters are strings such as '-365 days'.
+            for name, value in list(bindings.items()):
+                if re.search(rf"date\('now',\s*:{name}\)", translated, re.I):
+                    match = re.fullmatch(r"\s*([+-]?\d+)\s+days?\s*", str(value))
+                    if match:
+                        bindings[name] = int(match.group(1))
+        translated = _translate_sql(translated, self._dialect)
+        return ResultAdapter(self._connection.execute(text(translated), bindings))
+
+
+@contextmanager
+def get_compat_connection():
+    with get_engine().begin() as connection:
+        yield ConnectionAdapter(connection)

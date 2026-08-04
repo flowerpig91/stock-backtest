@@ -1,0 +1,249 @@
+"""MySQL repository entry point backed by SQLAlchemy ORM schema metadata.
+
+Public signatures intentionally match the legacy SQLite repository.  A small
+SQLAlchemy compatibility adapter is used for existing queries so business
+services can switch databases without a flag day rewrite.
+"""
+from __future__ import annotations
+
+import logging
+from datetime import date as _date, datetime
+
+from sqlalchemy import select
+
+from monitor.database import sqlite as _legacy
+from monitor.database.models import PortfolioSnapshot, Position, TradeLog
+from monitor.database.orm_base import create_schema, session_scope
+from monitor.database.orm_models import (
+    AccountFundOrm, DailyPositionReportOrm, EtfPriceHistoryOrm, PortfolioOrm,
+    PortfolioSnapshotOrm, TradeLogOrm,
+)
+from monitor.database.sqlalchemy_compat import get_compat_connection
+
+logger = logging.getLogger(__name__)
+
+
+get_conn = get_compat_connection
+
+
+def migrate() -> None:
+    create_schema()
+
+
+def init_db() -> None:
+    create_schema()
+    # The seed functions are idempotent.  They resolve get_conn at runtime,
+    # therefore temporarily routing the legacy module through SQLAlchemy keeps
+    # one public data API during the migration period.
+    _legacy.get_conn = get_conn
+    _legacy.seed_etf_info()
+    _legacy.seed_strategy_config()
+    _legacy.seed_investment_plan()
+    _legacy.seed_watchlist()
+    _legacy.seed_premium_thresholds()
+    _legacy.backfill_premium_statistics()
+
+
+def backup_db(backup_dir=None):
+    logger.info("MySQL backup is managed externally; backup_db skipped")
+    return None
+
+
+# Existing functions are database-neutral after get_conn is routed through the
+# SQLAlchemy adapter.  Export them under the established repository contract.
+_legacy.get_conn = get_conn
+for _name in dir(_legacy):
+    if _name.startswith("_") or _name in {"get_conn", "init_db", "migrate", "backup_db"}:
+        continue
+    _value = getattr(_legacy, _name)
+    if callable(_value):
+        globals()[_name] = _value
+
+
+def _row_dict(row) -> dict:
+    return {column.name: getattr(row, column.name) for column in row.__table__.columns}
+
+
+# Core financial facts use ORM sessions directly. Less critical configuration
+# queries continue through the compatibility adapter during the staged rewrite.
+def insert_trade(t: TradeLog) -> int:
+    with session_scope() as session:
+        row = TradeLogOrm(
+            date=t.date, code=t.code, action=t.action, shares=t.shares,
+            price=t.price, gross_amount=t.gross_amount, fee=t.fee,
+            net_amount=t.net_amount, note=t.note,
+            plan_execution_id=t.plan_execution_id,
+            execution_type=t.execution_type,
+        )
+        session.add(row)
+        session.flush()
+        return int(row.id)
+
+
+def get_trades(code: str | None = None, since: str | None = None) -> list[TradeLog]:
+    statement = select(TradeLogOrm)
+    if code:
+        statement = statement.where(TradeLogOrm.code == code)
+    if since:
+        statement = statement.where(TradeLogOrm.date > since)
+    statement = statement.order_by(TradeLogOrm.id)
+    with session_scope() as session:
+        rows = session.scalars(statement).all()
+        return [TradeLog(**_row_dict(row)) for row in rows]
+
+
+def get_price_on_or_before(code: str, date: str) -> float | None:
+    """Return the newest stored price, preferring the daily report on a tie.
+
+    Implemented with ORM queries because MySQL requires aliases for derived
+    UNION tables while the legacy SQLite query did not.
+    """
+    with session_scope() as session:
+        history = session.scalar(
+            select(EtfPriceHistoryOrm).where(
+                EtfPriceHistoryOrm.code == code,
+                EtfPriceHistoryOrm.date <= date,
+                EtfPriceHistoryOrm.price.is_not(None),
+            ).order_by(
+                EtfPriceHistoryOrm.date.desc(), EtfPriceHistoryOrm.id.desc()
+            ).limit(1)
+        )
+        report = session.scalar(
+            select(DailyPositionReportOrm).where(
+                DailyPositionReportOrm.code == code,
+                DailyPositionReportOrm.date <= date,
+                DailyPositionReportOrm.current_price.is_not(None),
+            ).order_by(
+                DailyPositionReportOrm.date.desc(), DailyPositionReportOrm.id.desc()
+            ).limit(1)
+        )
+        candidates = []
+        if history is not None:
+            candidates.append((history.date, 0, history.id, history.price))
+        if report is not None:
+            candidates.append((report.date, 1, report.id, report.current_price))
+        if not candidates:
+            return None
+        return float(max(candidates, key=lambda item: item[:3])[3])
+
+
+def insert_cash(change_type: str, amount: float, source_type: str,
+                date: str | None = None, note: str = "") -> float:
+    with session_scope() as session:
+        previous = session.scalar(
+            select(AccountFundOrm).order_by(AccountFundOrm.id.desc())
+            .limit(1).with_for_update()
+        )
+        balance = float(previous.balance if previous else 0) + float(amount)
+        session.add(AccountFundOrm(
+            date=date or _date.today().isoformat(), change_type=change_type,
+            amount=amount, balance=balance, source_type=source_type, note=note,
+        ))
+        return balance
+
+
+def get_cash() -> float:
+    with session_scope() as session:
+        row = session.scalar(
+            select(AccountFundOrm).order_by(AccountFundOrm.id.desc()).limit(1)
+        )
+        return float(row.balance) if row else 0.0
+
+
+def get_account_funds(start: str | None = None, end: str | None = None,
+                      change_type: str | None = None) -> list[dict]:
+    statement = select(AccountFundOrm)
+    if start:
+        statement = statement.where(AccountFundOrm.date >= start)
+    if end:
+        statement = statement.where(AccountFundOrm.date <= end)
+    if change_type:
+        statement = statement.where(AccountFundOrm.change_type == change_type)
+    statement = statement.order_by(AccountFundOrm.date, AccountFundOrm.id)
+    with session_scope() as session:
+        return [_row_dict(row) for row in session.scalars(statement).all()]
+
+
+def upsert_position(p: Position) -> None:
+    with session_scope() as session:
+        row = session.get(PortfolioOrm, p.code)
+        if row is None:
+            row = PortfolioOrm(code=p.code)
+            session.add(row)
+        row.shares = p.shares
+        row.avg_cost = p.avg_cost
+        row.cost_method = p.cost_method
+        row.updated_at = p.updated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def get_position(code: str) -> Position | None:
+    with session_scope() as session:
+        row = session.get(PortfolioOrm, code)
+        return Position(**_row_dict(row)) if row else None
+
+
+def get_positions(nonzero: bool = True) -> list[Position]:
+    statement = select(PortfolioOrm)
+    if nonzero:
+        statement = statement.where(PortfolioOrm.shares > 0)
+    statement = statement.order_by(PortfolioOrm.code)
+    with session_scope() as session:
+        return [Position(**_row_dict(row)) for row in session.scalars(statement).all()]
+
+
+def insert_snapshot(snapshot: PortfolioSnapshot) -> None:
+    with session_scope() as session:
+        row = session.scalar(select(PortfolioSnapshotOrm).where(
+            PortfolioSnapshotOrm.date == snapshot.date
+        ))
+        if row is None:
+            row = PortfolioSnapshotOrm(date=snapshot.date)
+            session.add(row)
+        for name in (
+            "total_asset", "stock_value", "stock_cost", "cash", "position_ratio",
+            "profit_loss", "profit_rate", "max_drawdown",
+        ):
+            setattr(row, name, getattr(snapshot, name))
+
+
+def _snapshot(row) -> PortfolioSnapshot:
+    return PortfolioSnapshot(**_row_dict(row))
+
+
+def get_snapshots(limit: int = 365) -> list[PortfolioSnapshot]:
+    with session_scope() as session:
+        rows = session.scalars(
+            select(PortfolioSnapshotOrm).order_by(
+                PortfolioSnapshotOrm.date.desc()).limit(limit)
+        ).all()
+        return [_snapshot(row) for row in rows]
+
+
+def get_latest_snapshot() -> PortfolioSnapshot | None:
+    rows = get_snapshots(1)
+    return rows[0] if rows else None
+
+
+def get_snapshots_range(start: str, end: str) -> list[PortfolioSnapshot]:
+    with session_scope() as session:
+        rows = session.scalars(select(PortfolioSnapshotOrm).where(
+            PortfolioSnapshotOrm.date >= start,
+            PortfolioSnapshotOrm.date <= end,
+        ).order_by(PortfolioSnapshotOrm.date)).all()
+        return [_snapshot(row) for row in rows]
+
+
+def get_snapshot_on_or_before(date: str) -> PortfolioSnapshot | None:
+    with session_scope() as session:
+        row = session.scalar(select(PortfolioSnapshotOrm).where(
+            PortfolioSnapshotOrm.date <= date
+        ).order_by(PortfolioSnapshotOrm.date.desc()).limit(1))
+        return _snapshot(row) if row else None
+
+
+def max_total_asset_before(date: str) -> float:
+    with session_scope() as session:
+        values = session.scalars(select(PortfolioSnapshotOrm.total_asset).where(
+            PortfolioSnapshotOrm.date <= date
+        )).all()
+        return max((float(value) for value in values if value is not None), default=0.0)
