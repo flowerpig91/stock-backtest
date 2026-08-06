@@ -76,6 +76,7 @@ def insert_trade(t: TradeLog) -> int:
             net_amount=t.net_amount, note=t.note,
             plan_execution_id=t.plan_execution_id,
             execution_type=t.execution_type,
+            source=t.source, source_reference=t.source_reference,
         )
         session.add(row)
         session.flush()
@@ -176,6 +177,9 @@ def upsert_position(p: Position) -> None:
         row.avg_cost = p.avg_cost
         row.cost_method = p.cost_method
         row.updated_at = p.updated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        row.position_source = p.position_source
+        row.source_as_of = p.source_as_of
+        row.source_reference = p.source_reference
 
 
 def get_position(code: str) -> Position | None:

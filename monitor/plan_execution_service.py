@@ -12,8 +12,12 @@
 from __future__ import annotations
 
 import calendar
+import time
 from datetime import date, datetime, timedelta
+from threading import RLock
 from typing import Iterable
+
+from sqlalchemy.exc import OperationalError
 
 from monitor import database as db
 
@@ -34,6 +38,8 @@ VALID_STATUSES = {
 VALID_LIFECYCLE_STATUSES = {"not_started", "active", "finished"}
 PLAN_EXECUTION_TYPES = {"scheduled_dca", "enhanced_dca"}
 COMPLETION_RATIO = 0.90
+_EXECUTION_GENERATION_LOCK = RLock()
+_DEADLOCK_RETRY_DELAYS = (0.05, 0.15, 0.35)
 
 
 def allocate_funding_budgets(
@@ -269,6 +275,28 @@ def generate_execution_instances(start: str | date, end: str | date) -> list[dic
     if range_end < range_start:
         return []
 
+    # Dashboard、计划页和后台调度都可能同时补齐同一批执行实例。MySQL 即使使用
+    # INSERT IGNORE，在不同索引访问顺序下仍可能互相等待并报 1213。单进程先串行，
+    # 同时保留死锁重试以应对多进程或外部维护任务。
+    with _EXECUTION_GENERATION_LOCK:
+        _generate_with_deadlock_retry(range_start, range_end)
+
+    reconcile_execution_lifecycles()
+    return list_execution_instances(start=range_start, end=range_end)
+
+
+def _generate_with_deadlock_retry(range_start: date, range_end: date) -> None:
+    for attempt in range(len(_DEADLOCK_RETRY_DELAYS) + 1):
+        try:
+            _insert_execution_instances(range_start, range_end)
+            return
+        except OperationalError as exc:
+            if not _is_mysql_deadlock(exc) or attempt >= len(_DEADLOCK_RETRY_DELAYS):
+                raise
+            time.sleep(_DEADLOCK_RETRY_DELAYS[attempt])
+
+
+def _insert_execution_instances(range_start: date, range_end: date) -> None:
     plans = [
         plan for plan in db.get_investment_plans()
         if plan.get("status") == "active"
@@ -294,20 +322,17 @@ def generate_execution_instances(start: str | date, end: str | date) -> list[dic
                     "created_at,updated_at"
                     ") VALUES(?,?,?,?,?,'base',?,?,0,'',?,?)",
                     (
-                        plan["code"],
-                        scheduled.isoformat(),
-                        window_end.isoformat(),
-                        amount,
-                        amount,
-                        "pending" if started else "not_started",
-                        "active" if started else "not_started",
-                        now,
-                        now,
+                        plan["code"], scheduled.isoformat(), window_end.isoformat(),
+                        amount, amount, "pending" if started else "not_started",
+                        "active" if started else "not_started", now, now,
                     ),
                 )
 
-    reconcile_execution_lifecycles()
-    return list_execution_instances(start=range_start, end=range_end)
+
+def _is_mysql_deadlock(exc: OperationalError) -> bool:
+    original = getattr(exc, "orig", None)
+    args = getattr(original, "args", ())
+    return bool(args and args[0] in {1205, 1213})
 
 
 def first_execution_dates(code: str | None = None) -> dict[str, date]:

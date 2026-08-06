@@ -23,9 +23,14 @@ logger = logging.getLogger(__name__)
 def run_once() -> None:
     """执行完整扫描并发送对应上午/下午的全ETF陪伴播报。"""
     from monitor.scan import run_scan
+    from monitor import scheduler_status
     from monitor.summary import build_summary
 
+    scheduler_status.mark_full_scan_started()
     result = run_scan()
+    scheduler_status.mark_full_scan_completed()
+    from monitor import snapshot_service
+    snapshot_service.invalidate_all_dashboards()
     logger.info("完整扫描执行完成\n%s", build_summary(result))
 
 

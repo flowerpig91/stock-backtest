@@ -6,17 +6,29 @@
 """
 from __future__ import annotations
 
-from datetime import date as _date
+from datetime import date as _date, timedelta
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from monitor import database as db
+from monitor import snapshot_service
+from monitor.database.orm_models import UserOrm
+from web import deps
 
 router = APIRouter(tags=["dashboard"])
 
 
 @router.get("/dashboard")
-def get_dashboard() -> dict:
+def get_dashboard(user: UserOrm = Depends(deps.current_user)) -> dict:
+    today = _date.today().isoformat()
+    cached = snapshot_service.latest_dashboard(user.id, today)
+    if cached is not None:
+        return _attach_homepage_runtime(cached)
+    result = _build_dashboard()
+    return _attach_homepage_runtime(snapshot_service.attach_snapshot_chain(user.id, result))
+
+
+def _build_dashboard() -> dict:
     from monitor import discipline as disc
     from monitor.portfolio import asset_calculator as ac
     from monitor.strategy import allocation as alloc_mod
@@ -47,7 +59,9 @@ def get_dashboard() -> dict:
     guide = _investment_guide(guide_reports, asset, cash, cash_plan, name_by_code)
     _freeze_today_advice(guide, cash_plan, current_budget)
     today_plan = _today_plan(reports, name_by_code, guide)
+    weekly_plan = _weekly_plan(name_by_code)
     _sync_guide_execution_summary(guide, today_plan)
+    _attach_short_action_labels(guide)
     current_budget = investment_budget.budget_summary(today[:7])
 
     return {
@@ -59,6 +73,7 @@ def get_dashboard() -> dict:
         "market_state": db.get_market_state(today),
         "overnight": db.get_overnight_reference(today),
         "today_plan": today_plan,
+        "weekly_plan": weekly_plan,
         "investment_guide": guide,
         "status_cards": _status_cards(reports),
         "signals": db.recent_signals(10),
@@ -68,7 +83,149 @@ def get_dashboard() -> dict:
             period=today[:7], as_of=_date.fromisoformat(today)),
         "investment_budget": current_budget,
         "wealth_glance": _wealth_glance(),
+        "market_overview": _market_overview(guide),
     }
+
+
+def _market_overview(guide: dict) -> dict:
+    items = guide.get("items") or []
+    opportunity_count = sum(
+        1 for item in items
+        if item.get("zone") in {"opportunity", "extreme"}
+    )
+    waiting_actions = {
+        "wait_for_premium", "pause_extra_purchase", "pause_purchase", "wait",
+    }
+    waiting_count = sum(
+        1 for item in items if item.get("action") in waiting_actions
+    )
+    grouped = {"china": [], "overseas": []}
+    for item in items:
+        watched = db.get_watch_item(item.get("code") or "") or {}
+        region = str(watched.get("region") or "cn").lower()
+        key = "overseas" if region in {"us", "overseas", "global"} else "china"
+        grouped[key].append(item)
+
+    regions = []
+    for key, name in (("china", "中国资产"), ("overseas", "海外资产")):
+        rows = grouped[key]
+        waiting = sum(1 for item in rows if item.get("action") in waiting_actions)
+        opportunities = sum(
+            1 for item in rows
+            if item.get("zone") in {"opportunity", "extreme"}
+        )
+        if not rows:
+            temperature, level, label, reason = (
+                "unknown", 0, "尚无关注标的", "添加关注后生成区域市场状态",
+            )
+        elif waiting:
+            temperature, level, label, reason = (
+                "warm", 3, "存在等待条件", f"{waiting} 个标的需要等待限制解除",
+            )
+        elif opportunities:
+            temperature, level, label, reason = (
+                "cool", 2, "进入观察区域", f"{opportunities} 个标的出现回撤观察事实",
+            )
+        else:
+            temperature, level, label, reason = (
+                "neutral", 1, "正常观察", "关注标的暂未发生重要状态变化",
+            )
+        regions.append({
+            "id": key, "name": name, "temperature": temperature,
+            "level": level, "label": label, "reason": reason,
+        })
+    summary = (
+        "存在需要等待的限制条件" if waiting_count
+        else "市场出现新的观察事实" if opportunity_count
+        else "计划正常，市场保持观察"
+    )
+    return {
+        "as_of": guide.get("date") or _date.today().isoformat(),
+        "summary": summary, "opportunity_count": opportunity_count,
+        "waiting_count": waiting_count, "regions": regions,
+    }
+
+
+def _attach_homepage_runtime(dashboard: dict) -> dict:
+    """在快照上覆盖会随调度器变化的时间事实。"""
+    from copy import deepcopy
+    from monitor import scheduler_status
+
+    result = deepcopy(dashboard)
+    schedule = scheduler_status.homepage_schedule()
+    result["schedule"] = schedule
+    if "weekly_plan" not in result:
+        names = {item.code: item.name for item in db.all_etf_info()}
+        result["weekly_plan"] = _weekly_plan(names)
+    market = result.setdefault("market_overview", {})
+    market["updated_at"] = schedule["last_scan_completed_at"]
+    market["next_check_at"] = schedule["next_check_at"]
+    market["data_status"] = (
+        "fresh" if schedule["last_scan_completed_at"] else "waiting_for_first_scan"
+    )
+    _attach_short_action_labels(result.get("investment_guide") or {})
+    return result
+
+
+def _short_action_label(action: str | None) -> str:
+    """列表短标签；完整理由继续由 action_label/explanation 承载。"""
+    return {
+        "enhance": "条件增强",
+        "enhanced_dca": "条件增强",
+        "boost": "条件增强",
+        "increase_dca": "条件增强",
+        "base": "按计划",
+        "base_purchase": "按计划",
+        "keep_base_dca": "按计划",
+        "no_action": "暂不操作",
+        "observe": "正常观察",
+        "observe_opportunity": "重点观察",
+        "wait": "等待条件",
+        "wait_for_premium": "等待溢价",
+        "pause_extra_purchase": "暂停增强",
+        "pause_purchase": "暂停买入",
+        "reduce_dca": "降低投入",
+        "reduce_priority": "降低优先级",
+        "rebalance_needed": "检查配置",
+        "target_reached": "目标已达成",
+        "data_pending": "数据待更新",
+    }.get(str(action or ""), "保持计划")
+
+
+def _attach_short_action_labels(guide: dict) -> None:
+    for item in guide.get("items") or []:
+        item["action_short_label"] = _short_action_label(item.get("action"))
+
+
+def _weekly_plan(name_by_code: dict[str, str]) -> list[dict]:
+    """返回从明天开始未来 7 天的执行实例，避免与今日行动重复。"""
+    from monitor import plan_execution_service as execution_service
+
+    today = _date.today()
+    start = today + timedelta(days=1)
+    end = today + timedelta(days=7)
+    execution_service.generate_execution_instances(start, end)
+    rows = execution_service.refresh_execution_statuses(start, end, as_of=today)
+    status_labels = {
+        "not_started": "尚未开始", "pending": "待执行", "completed": "已执行",
+        "waited": "按规则等待", "skipped": "已跳过", "missed": "未完成",
+    }
+    weekday_labels = "一二三四五六日"
+    return [{
+        "plan_execution_id": row["id"],
+        "code": row["code"],
+        "name": name_by_code.get(row["code"], row["code"]),
+        "scheduled_date": row["scheduled_date"],
+        "weekday": _date.fromisoformat(row["scheduled_date"]).weekday() + 1,
+        "weekday_label": "周" + weekday_labels[
+            _date.fromisoformat(row["scheduled_date"]).weekday()
+        ],
+        "planned_amount": row.get("planned_amount") or 0.0,
+        "suggested_amount": row.get("suggested_amount") or 0.0,
+        "actual_amount": row.get("actual_amount") or 0.0,
+        "status": row.get("status"),
+        "status_label": status_labels.get(row.get("status"), "状态未知"),
+    } for row in rows]
 
 
 def _latest_report_per_code(reports: list[dict]) -> list[dict]:
@@ -282,12 +439,14 @@ def _freeze_today_advice(
 
 @router.post("/scan")
 def trigger_scan(codes: list[str] | None = None,
-                 notify: bool = Query(default=False)) -> dict:
+                 notify: bool = Query(default=False),
+                 user: UserOrm = Depends(deps.current_user)) -> dict:
     """手动触发一次完整扫描。默认 notify=False——手动点按钮不该顺带发 TG 推送，
     那是定时任务的职责，不然调试时会把自己刷屏。"""
     from monitor.scan import run_scan
 
     result = run_scan(codes=codes, record=True, notify=notify)
+    snapshot_service.invalidate_dashboard(user.id)
     return {"as_of": result["as_of"], "signal_count": len(result["signals"]),
             "signals": result["signals"]}
 
@@ -332,11 +491,17 @@ def _today_plan(reports: list[dict], name_by_code: dict,
         # 行情/规则数据缺失不能改变“今天是执行日”这个事实。保留基础计划并明确提示
         # 数据待更新，避免页面误报“今天不是任何计划的执行日”。
         if advice is None:
+            completed = execution and execution.get("status") == "completed"
             out.append({
                 "code": code, "name": name_by_code.get(code, code),
+                "plan_execution_id": execution.get("id") if execution else None,
                 "normal_amount": normal_amount, "amount": normal_amount,
-                "boosted": False, "status": "数据待更新",
-                "reason": "今天是计划执行日；规则数据尚未生成，暂按基础定投金额展示。",
+                "actual_amount": execution.get("actual_amount", 0.0) if execution else 0.0,
+                "boosted": False, "status": "已执行" if completed else "待执行",
+                "reason": (
+                    "本次投入已记录，继续保持长期节奏。" if completed else
+                    "今天是计划执行日；按基础投入金额保持计划。"
+                ),
                 "action": "data_pending", "reason_codes": ["market_data_pending"],
             })
             continue
@@ -352,6 +517,7 @@ def _today_plan(reports: list[dict], name_by_code: dict,
             status = "建议暂停" if blocked else "待执行"
 
         out.append({"code": code, "name": name_by_code.get(code, code),
+                    "plan_execution_id": execution.get("id") if execution else None,
                     "normal_amount": normal_amount,
                     "amount": advice["suggested_amount"],
                     "actual_amount": (
@@ -428,6 +594,13 @@ def _investment_status(asset: dict, cash: dict, cash_plan: dict,
     情况当成用户行为。投资阶段是当前资金结构的解释标签，不是评分。
     """
     from monitor import plan_execution_service as execution_service
+
+    first_execution_dates = execution_service.first_execution_dates()
+    investment_started_at = min(first_execution_dates.values(), default=None)
+    investment_days = (
+        max(0, (_date.today() - investment_started_at).days + 1)
+        if investment_started_at else 0
+    )
 
     cash_ratio = float(asset.get("cash_ratio") or 0.0)
     allocation_params = db.get_strategy_params("allocation")
@@ -523,6 +696,10 @@ def _investment_status(asset: dict, cash: dict, cash_plan: dict,
         "action_level": action_level,
         "scheduled_count": discipline_stats["total"].get("scheduled_count", 0),
         "completed_count": discipline_stats["total"].get("completed_count", 0),
+        "investment_started_at": (
+            investment_started_at.isoformat() if investment_started_at else None
+        ),
+        "investment_days": investment_days,
     }
 
 

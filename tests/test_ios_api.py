@@ -42,12 +42,19 @@ class IosApiTests(unittest.TestCase):
             "/api/v1/auth/login", "/api/v1/auth/refresh",
             "/api/v1/auth/logout", "/api/v1/me", "/api/v1/dashboard",
             "/api/v1/positions", "/api/v1/cash", "/api/v1/trades",
-            "/api/v1/plans", "/api/v1/plan-executions",
+            "/api/v1/asset-analytics", "/api/v1/cash-flows",
+            "/api/v1/trades/paged",
+            "/api/v1/plans", "/api/v1/plans/overview",
+            "/api/v1/plans/{code}/status", "/api/v1/plans/{code}",
+            "/api/v1/plan-executions",
             "/api/v1/investment-budget", "/api/v1/watchlist",
             "/api/v1/range-metrics", "/api/v1/premium-history",
             "/api/v1/monthly-review", "/api/v1/wealth-archive",
             "/api/v1/devices", "/api/v1/notification-preferences",
             "/api/v1/ai/coach",
+            "/api/v1/etfs/search", "/api/v1/portfolio",
+            "/api/v1/onboarding/steps",
+            "/api/v1/cash-allocation", "/api/v1/user/status",
         }
         self.assertEqual(required - paths, set())
 

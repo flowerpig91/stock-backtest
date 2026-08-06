@@ -20,6 +20,27 @@ PRIVATE_TABLES = (
     "watchlist", "signal_history", "notification_log", "system_config",
 )
 
+DOMAIN_COLUMNS = {
+    "trade_logs": {
+        "source": ("VARCHAR(32) NOT NULL DEFAULT 'manual'", "TEXT DEFAULT 'manual'"),
+        "source_reference": ("VARCHAR(128) NULL", "TEXT"),
+    },
+    "portfolio": {
+        "position_source": (
+            "VARCHAR(32) NOT NULL DEFAULT 'trade_replay'",
+            "TEXT DEFAULT 'trade_replay'",
+        ),
+        "source_as_of": ("VARCHAR(32) NULL", "TEXT"),
+        "source_reference": ("VARCHAR(128) NULL", "TEXT"),
+    },
+    "cash_plan": {
+        "monthly_invest_capacity": ("DOUBLE NULL", "REAL"),
+        "investment_capacity_source": ("VARCHAR(32) NULL", "TEXT"),
+        "capacity_created_at": ("VARCHAR(32) NULL", "TEXT"),
+        "capacity_updated_at": ("VARCHAR(32) NULL", "TEXT"),
+    },
+}
+
 
 def migrate_initial_user() -> int:
     """Create the initial account, add user_id and claim all legacy rows.
@@ -50,6 +71,18 @@ def migrate_initial_user() -> int:
     dialect = engine.dialect.name
     with engine.begin() as connection:
         existing_tables = set(inspect(connection).get_table_names())
+        for table, additions in DOMAIN_COLUMNS.items():
+            if table not in existing_tables:
+                continue
+            columns = {column["name"] for column in inspect(connection).get_columns(table)}
+            for column, definitions in additions.items():
+                if column in columns:
+                    continue
+                definition = definitions[0] if dialect == "mysql" else definitions[1]
+                connection.execute(text(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                ))
+                logger.info("领域迁移：%s 补充 %s", table, column)
         if "user_sessions" in existing_tables:
             session_columns = {
                 column["name"]

@@ -36,7 +36,12 @@ class TradeLog:
     note: str = ""
     plan_execution_id: int | None = None
     execution_type: str = "unclassified"
+    source: str = "manual"
+    source_reference: str | None = None
     id: int | None = None
+    # 兼容初始化用户迁移后通过 SELECT * 读取的所属用户列。
+    # 旧版 SQLite 写入仍由数据库默认值维护，避免改变现有调用方。
+    user_id: int | None = None
 
 
 @dataclass
@@ -49,6 +54,7 @@ class PositionSyncLog:
     source: str = "manual_sync"
     note: str = ""
     id: int | None = None
+    user_id: int | None = None
 
 
 @dataclass
@@ -59,6 +65,10 @@ class Position:
     avg_cost: float
     cost_method: str = "weighted"
     updated_at: str = ""
+    position_source: str = "trade_replay"
+    source_as_of: str | None = None
+    source_reference: str | None = None
+    user_id: int | None = None
 
     def market_value(self, price: float) -> float:
         return self.shares * price
@@ -79,6 +89,7 @@ class AccountFund:
     source_type: str       # trade / deposit / withdraw / manual_adjust
     note: str = ""
     id: int | None = None
+    user_id: int | None = None
 
 
 @dataclass
@@ -93,6 +104,7 @@ class PortfolioSnapshot:
     profit_rate: float       # 浮动收益率
     max_drawdown: float | None = None   # 相对历史峰值的回撤，<=0
     id: int | None = None
+    user_id: int | None = None
 
 
 def to_dict(obj) -> dict:

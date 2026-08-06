@@ -26,6 +26,8 @@ class TradeIn(BaseModel):
         "scheduled_dca", "enhanced_dca", "manual_buy",
         "rebalance", "sell", "unclassified",
     ] = "unclassified"
+    source: Literal["manual", "broker_sync", "import", "system"] = "manual"
+    source_reference: str | None = Field(default=None, max_length=128)
 
 
 class TradePlanLinkIn(BaseModel):
@@ -47,7 +49,7 @@ class PositionSyncIn(BaseModel):
 
 class CashIn(BaseModel):
     """入金/出金。amount 一律传正数，方向由 action 决定。"""
-    action: Literal["deposit", "income", "transfer_in", "withdraw"]
+    action: Literal["deposit", "income", "transfer_in", "withdraw", "dividend"]
     amount: float = Field(gt=0)
     date: str | None = None
     note: str = ""
@@ -71,6 +73,13 @@ class CashPlanIn(BaseModel):
     min_cash: float = Field(ge=0)
     monthly_invest_amount: float = Field(ge=0)
     emergency_months: float = Field(ge=0)
+    monthly_invest_capacity: float | None = Field(default=None, ge=0)
+
+
+class InvestmentCapacityIn(BaseModel):
+    """用户确认的每月新增投资能力；计划压力由服务端统一计算。"""
+    monthly_amount: float = Field(gt=0)
+    source: Literal["salary", "side_income", "other"] | None = None
 
 
 class InvestmentBudgetIn(BaseModel):
@@ -90,6 +99,10 @@ class PlanIn(BaseModel):
     weekday: str | None = None
     status: Literal["active", "paused", "disabled"] = "active"
     start_date: str | None = None
+
+
+class PlanStatusIn(BaseModel):
+    status: Literal["active", "paused"]
 
 
 class CheckinIn(BaseModel):

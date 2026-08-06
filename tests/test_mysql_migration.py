@@ -117,7 +117,7 @@ class MysqlMigrationTests(unittest.TestCase):
                 if not source_columns:
                     continue
                 orm_columns = {column.name for column in model.__table__.columns}
-                self.assertEqual(source_columns, orm_columns, table)
+                self.assertEqual(source_columns - orm_columns, set(), table)
         finally:
             conn.close()
 

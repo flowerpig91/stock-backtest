@@ -6,9 +6,11 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from monitor import database as db
+from monitor import database as db, snapshot_service
+from monitor.database.orm_models import UserOrm
+from web import deps
 from web.schemas import CashPlanIn, StrategyParamIn, SystemConfigIn
 
 router = APIRouter(tags=["strategy"])
@@ -46,9 +48,11 @@ def get_cash_plan() -> dict:
 
 
 @router.put("/cash-plan")
-def set_cash_plan(body: CashPlanIn) -> dict:
+def set_cash_plan(body: CashPlanIn, user: UserOrm = Depends(deps.current_user)) -> dict:
     from monitor.strategy import cash_defense
-    db.set_cash_plan(body.min_cash, body.monthly_invest_amount, body.emergency_months)
+    db.set_cash_plan(body.min_cash, body.monthly_invest_amount, body.emergency_months,
+                     body.monthly_invest_capacity)
+    snapshot_service.invalidate_dashboard(user.id)
     return {"plan": db.get_cash_plan(),
             "evaluation": cash_defense.evaluate_cash_plan()}
 

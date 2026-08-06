@@ -139,7 +139,10 @@ device_id 可空，但 iOS 应稳定生成并保存一个安装实例 UUID。
       "market_state": {},
       "overnight": [],
       "today_plan": [],
+      "weekly_plan": [],
       "investment_guide": {"items": []},
+      "market_overview": {},
+      "schedule": {},
       "status_cards": [],
       "signals": [],
       "investment_status": {},
@@ -154,7 +157,56 @@ device_id 可空，但 iOS 应稳定生成并保存一个安装实例 UUID。
 - investment_status 中的阶段与当前动作
 - funding_status.cash_reserve
 - today_plan 数组
+- weekly_plan 数组（首页“本周计划”的唯一日期来源）
 - investment_guide.items 数组
+
+`investment_status.investment_days` 表示从第一笔有效计划投资执行日起，到今天
+经过的自然天数（包含首日）；尚未执行计划时为 `0`。对应起始日期为
+`investment_status.investment_started_at`，没有记录时为 `null`。`GET /user/status`
+也返回相同两个字段，供 Dashboard 暂不可用时降级展示。
+
+本周计划字段：
+
+    {
+      "plan_execution_id": 123,
+      "code": "510300",
+      "name": "沪深300ETF",
+      "scheduled_date": "2026-08-06",
+      "weekday": 4,
+      "weekday_label": "周四",
+      "planned_amount": 1500,
+      "suggested_amount": 1500,
+      "actual_amount": 0,
+      "status": "pending",
+      "status_label": "待执行"
+    }
+
+客户端不得根据 `weekday` 自行推算日期，直接显示 `scheduled_date` 与
+`weekday_label`。`scheduled_date` 是计划执行事实，不是行情更新时间。
+
+首页调度与市场更新时间：
+
+    {
+      "schedule": {
+        "timezone": "Asia/Shanghai",
+        "last_scan_started_at": "2026-08-05T10:30:00+08:00",
+        "last_scan_completed_at": "2026-08-05T10:30:27+08:00",
+        "next_check_at": "2026-08-05T15:10:00+08:00"
+      },
+      "market_overview": {
+        "updated_at": "2026-08-05T10:30:27+08:00",
+        "next_check_at": "2026-08-05T15:10:00+08:00",
+        "data_status": "fresh"
+      }
+    }
+
+时间均为带时区的 ISO 8601，精确到秒。`updated_at` 是最近一次定时完整扫描成功
+结束时间，不是 Dashboard 请求时间。服务首次运行且尚未完成定时扫描时该字段为
+`null`，同时 `data_status=waiting_for_first_scan`。
+
+今日建议列表中的 `action_short_label` 是短标签（如“按计划”“等待溢价”
+“条件增强”），用于卡片/胶囊标签。`action_label`、`explanation`、`reason` 保留
+完整说明，只用于详情页，客户端不要再将其放入单行标签。
 
 today_plan 常用字段：
 
@@ -188,12 +240,49 @@ handled=false 表示已查看；信号状态不参与投资习惯评分。
 
 该请求可能耗时较长。iOS 不应在进入首页时自动调用，只提供用户主动刷新入口。
 
+### 4.1 资产分析与资金流水
+
+    GET /asset-analytics?months=12
+    GET /cash-flows?start=&end=&limit=30&offset=0
+    GET /trades/paged?code=&limit=30&offset=0
+
+`asset-analytics` 返回 `region_distribution`、`performance` 和
+`cash_ratio_trend`。地域按当前持仓市值和现金计算；投资表现基于交易事实与当前持仓；
+现金比例趋势取每月最后一条资产快照。`cash-flows` 基于账户资金事实返回标准化的
+`title`、`direction`、`amount` 和变更后 `balance`。
+
+两个分页列表均返回 `items`、`total`、`limit`、`offset`、`next_offset` 和
+`has_more`。客户端以 `next_offset` 请求下一页。旧 `/trades` 数组响应保留兼容。
+
+`GET /positions` 同时保留 `total_profit_loss/total_profit_rate`，并增加兼容字段
+`profit_loss/profit_rate`，客户端资产总览应展示真实持仓浮动盈亏。
+
 ## 5. 计划 Tab
+
+### 5.0 长期目标组合
+
+    GET /portfolio
+
+计划页目标组合必须使用此接口，不得在客户端内置比例。返回的 `allocations` 包含：
+
+- `target_type`：etf、benchmark 或 cash
+- `target_key`：ETF/指数标识；现金为 cash
+- `display_name`：后端解析后的展示名称
+- `target_weight`：占总资产的目标比例，0～1
+
+顶层同时返回 `equity_target_weight`、`cash_target_weight`、
+`target_weight_total`、`is_balanced` 和 `data_status`。新 Portfolio 尚未配置时，
+服务端会读取用户已有的真实资产目标配置并转换，`source` 为
+`legacy_allocation_bridge`；两套配置都不存在时 `allocations=[]`、
+`data_status=unconfigured`，客户端展示空状态而不是示例数据。
 
 ### 5.1 投资计划
 
     GET /plans
     PUT /plans
+    GET /plans/overview?months=6
+    PATCH /plans/{code}/status
+    DELETE /plans/{code}
 
 保存请求：
 
@@ -209,7 +298,28 @@ handled=false 表示已查看；信号状态不参与投资习惯评分。
 
 - frequency：weekly 或 monthly
 - status：active、paused、disabled
-- GET 返回 plans 数组和 suggested_monthly
+- GET 返回 plans 数组和 suggested_monthly。每个计划包含服务端从 ETF Catalog
+  解析的 `name`；客户端不得仅显示代码，也不要维护本地代码名称映射。
+- 启用计划同时返回 `next_investment_date` 和
+  `next_investment_weekday_label`。客户端直接显示“下次投入”，不得自行推算日期；
+  当日期等于今天时显示“今日待投入”。暂停计划的日期字段为 `null`，展示“暂停中”。
+
+计划总览必须直接使用 `/plans/overview`，不要由客户端从执行实例重复计算。返回：
+
+- `plan_counts`：全部、执行中、暂停、停用计划数量
+- `contribution`：每周基础投入、每月基础投入、折算月投入
+- `current_month`：本月计划、已结算、已完成、待执行周期数
+- `execution`：整体执行率及完成/错过/跳过/规则等待数量
+- `monthly_trend`：最近 1～24 个月计划金额、实际金额和执行率
+- `health_status`：normal、attention、paused 或 empty
+- `as_of`、`data_status`：统计日期和数据状态
+
+执行率只以 `completed`、`missed`、`skipped` 为已结算分母；`waited` 是按规则等待，
+不进入执行率。月度趋势中的未来周期不会被提前生成。
+
+暂停与恢复请求分别发送 `{"status":"paused"}`、`{"status":"active"}`。
+编辑投入设置继续使用 `PUT /plans`，并携带当前计划的完整字段。删除计划只删除计划
+配置，执行实例、交易和持仓历史全部保留；删除关注关系仍需单独调用关注接口。
 
 ### 5.2 执行实例
 
@@ -496,4 +606,3 @@ Premium History 可能包含 market_price、iopv、unit_nav、premium_pct、leve
 - AI只完成占位。
 - 读取类接口多数返回动态聚合对象，OpenAPI不能生成完整响应 Schema。本文记录稳定消费字段，后续应逐步增加只读 response_model。
 - 当前仅允许一个 admin 用户。Repository 完成逐用户过滤前，不得开放第二个账号。
-

@@ -30,7 +30,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from web import deps  # noqa: E402
 from web.routers import (  # noqa: E402
-    allocation, auth, budgets, dashboard, discipline, ios, plans, positions,
+    allocation, architecture, auth, budgets, dashboard, discipline, ios, plans, positions,
     premium, review, signals, strategy, watchlist, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
@@ -134,6 +134,7 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
 app.include_router(auth.router, prefix="/api")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(ios.router, prefix="/api/v1")
+app.include_router(architecture.router, prefix="/api/v1")
 
 for r in (dashboard, positions, allocation, watchlist, plans, budgets,
           strategy, signals, premium, discipline, review, wealth,

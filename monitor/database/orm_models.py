@@ -26,6 +26,125 @@ class EtfInfoOrm(Base):
     is_qdii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
 
 
+class BenchmarkCatalogOrm(Base):
+    __tablename__ = "benchmark_catalog"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    benchmark_code: Mapped[str] = s(64, unique=True)
+    name: Mapped[str] = s(128)
+    name_en: Mapped[str | None] = s(128, nullable=True)
+    market: Mapped[str | None] = s(32, nullable=True)
+    region: Mapped[str | None] = s(32, nullable=True)
+    asset_class: Mapped[str | None] = s(32, nullable=True)
+    provider: Mapped[str | None] = s(128, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class EtfCatalogOrm(Base):
+    __tablename__ = "etf_catalog"
+    code: Mapped[str] = s(32, primary_key=True)
+    name: Mapped[str] = s(128)
+    benchmark_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    index_name: Mapped[str | None] = s(128, nullable=True)
+    market: Mapped[str | None] = s(32, nullable=True)
+    region: Mapped[str | None] = s(32, nullable=True)
+    type: Mapped[str | None] = s(64, nullable=True)
+    currency: Mapped[str | None] = s(16, nullable=True)
+    is_qdii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    search_keywords: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class UserPortfolioOrm(Base):
+    __tablename__ = "user_portfolios"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_user_portfolio_name"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = s(128, default="我的长期组合")
+    status: Mapped[str] = s(16, default="draft")
+    is_default: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class PortfolioAllocationV2Orm(Base):
+    __tablename__ = "portfolio_allocations"
+    __table_args__ = (
+        UniqueConstraint("portfolio_id", "target_type", "target_key",
+                         name="uq_portfolio_allocation_target"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    portfolio_id: Mapped[int] = mapped_column(Integer)
+    target_type: Mapped[str] = s(16)
+    target_key: Mapped[str] = s(64)
+    target_weight: Mapped[float] = mapped_column(Double)
+    status: Mapped[str] = s(16, default="active")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class EtfOpportunitySnapshotOrm(Base):
+    __tablename__ = "etf_opportunity_snapshot"
+    __table_args__ = (
+        UniqueConstraint("code", "date", "rule_version",
+                         name="uq_etf_opportunity_snapshot_version"),
+        Index("idx_etf_opportunity_snapshot_date", "date", "code"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    code: Mapped[str] = s(32)
+    date: Mapped[str] = s(10)
+    pct_from_high: Mapped[float | None] = mapped_column(Double, nullable=True)
+    position_52w_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
+    premium_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
+    opportunity_level: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    opportunity_label: Mapped[str | None] = s(64, nullable=True)
+    market_action: Mapped[str] = s(64, default="observe")
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    reason_codes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rule_version: Mapped[str] = s(64)
+    data_status: Mapped[str] = s(16, default="fresh")
+    generated_at: Mapped[str] = s(32)
+
+
+class UserDecisionSnapshotOrm(Base):
+    __tablename__ = "user_decision_snapshot"
+    __table_args__ = (
+        UniqueConstraint("user_id", "opportunity_snapshot_id", "rule_version",
+                         name="uq_user_decision_snapshot_version"),
+        Index("idx_user_decision_snapshot_user_date", "user_id", "date"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    opportunity_snapshot_id: Mapped[int] = mapped_column(Integer)
+    code: Mapped[str] = s(32)
+    date: Mapped[str] = s(10)
+    final_action: Mapped[str] = s(64)
+    action_label: Mapped[str | None] = s(128, nullable=True)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    next_trigger: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rule_version: Mapped[str] = s(64)
+    data_status: Mapped[str] = s(16, default="fresh")
+    generated_at: Mapped[str] = s(32)
+
+
+class DashboardSnapshotOrm(Base):
+    __tablename__ = "dashboard_snapshot"
+    __table_args__ = (
+        UniqueConstraint("user_id", "snapshot_date", "rule_version",
+                         name="uq_dashboard_snapshot_version"),
+        Index("idx_dashboard_snapshot_user_date", "user_id", "snapshot_date"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    snapshot_date: Mapped[str] = s(10)
+    rule_version: Mapped[str] = s(64)
+    data_status: Mapped[str] = s(16, default="fresh")
+    generated_at: Mapped[str] = s(32)
+    payload: Mapped[str] = mapped_column(Text)
+
+
 class TradeLogOrm(Base):
     __tablename__ = "trade_logs"
     __table_args__ = (Index("idx_trade_code_date", "code", "date"),)
@@ -41,6 +160,8 @@ class TradeLogOrm(Base):
     note: Mapped[str] = mapped_column(Text, default="")
     plan_execution_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     execution_type: Mapped[str] = s(32, default="unclassified")
+    source: Mapped[str] = s(32, default="manual")
+    source_reference: Mapped[str | None] = s(128, nullable=True)
 
 
 class PositionSyncLogOrm(Base):
@@ -62,6 +183,9 @@ class PortfolioOrm(Base):
     avg_cost: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     cost_method: Mapped[str] = s(32, default="weighted")
     updated_at: Mapped[str | None] = s(32, nullable=True)
+    position_source: Mapped[str] = s(32, default="trade_replay")
+    source_as_of: Mapped[str | None] = s(32, nullable=True)
+    source_reference: Mapped[str | None] = s(128, nullable=True)
 
 
 class AccountFundOrm(Base):
@@ -105,6 +229,10 @@ class CashPlanOrm(Base):
     min_cash: Mapped[float | None] = mapped_column(Double, nullable=True)
     monthly_invest_amount: Mapped[float | None] = mapped_column(Double, nullable=True)
     emergency_months: Mapped[float | None] = mapped_column(Double, nullable=True)
+    monthly_invest_capacity: Mapped[float | None] = mapped_column(Double, nullable=True)
+    investment_capacity_source: Mapped[str | None] = s(32, nullable=True)
+    capacity_created_at: Mapped[str | None] = s(32, nullable=True)
+    capacity_updated_at: Mapped[str | None] = s(32, nullable=True)
 
 
 class StrategyConfigOrm(Base):
@@ -365,7 +493,9 @@ class NotificationPreferenceOrm(Base):
 
 
 ORM_MODELS = [
-    EtfInfoOrm, TradeLogOrm, PositionSyncLogOrm, PortfolioOrm, AccountFundOrm,
+    EtfInfoOrm, BenchmarkCatalogOrm, EtfCatalogOrm, UserPortfolioOrm,
+    PortfolioAllocationV2Orm, EtfOpportunitySnapshotOrm, UserDecisionSnapshotOrm,
+    DashboardSnapshotOrm, TradeLogOrm, PositionSyncLogOrm, PortfolioOrm, AccountFundOrm,
     PortfolioSnapshotOrm, AssetAllocationOrm, CashPlanOrm, StrategyConfigOrm,
     InvestmentPlanOrm, InvestmentBudgetOrm, PlanExecutionOrm, DcaCheckinOrm,
     EtfPriceHistoryOrm, RangeMetricOrm, PremiumHistoryOrm,
@@ -381,6 +511,13 @@ MODEL_BY_TABLE = {model.__tablename__: model for model in ORM_MODELS}
 # databases and the comment synchronization tool share exactly one definition.
 TABLE_COMMENTS = {
     "etf_info": "ETF基础信息",
+    "benchmark_catalog": "公共指数基准目录",
+    "etf_catalog": "公共ETF产品目录",
+    "user_portfolios": "用户目标投资组合",
+    "portfolio_allocations": "用户组合目标配置",
+    "etf_opportunity_snapshot": "ETF公共市场机会判断快照",
+    "user_decision_snapshot": "用户级投资动作判断快照",
+    "dashboard_snapshot": "用户首页聚合快照",
     "trade_logs": "真实交易流水",
     "position_sync_logs": "外部持仓同步记录",
     "portfolio": "当前持仓计算缓存",
@@ -421,6 +558,30 @@ COMMON_COLUMN_COMMENTS = {
     "index_name": "跟踪指数名称",
     "currency": "计价币种",
     "is_qdii": "是否QDII ETF：1是，0否",
+    "benchmark_code": "标准指数基准代码",
+    "name_en": "英文名称",
+    "region": "所属区域",
+    "asset_class": "资产类别",
+    "provider": "指数提供方",
+    "benchmark_id": "关联的指数基准ID",
+    "search_keywords": "搜索关键词",
+    "is_default": "是否默认组合：1是，0否",
+    "portfolio_id": "所属用户组合ID",
+    "target_type": "目标类型：etf、benchmark或cash",
+    "target_key": "目标业务标识",
+    "snapshot_date": "快照代表的业务日期",
+    "opportunity_snapshot_id": "引用的公共ETF机会快照ID",
+    "opportunity_level": "公共市场机会观察强度：0到3",
+    "opportunity_label": "公共机会状态展示名称",
+    "position_52w_pct": "当前价在52周高低区间的位置百分数",
+    "market_action": "不含用户私有约束的公共市场动作",
+    "final_action": "结合用户事实后的最终动作",
+    "action_label": "最终动作展示名称",
+    "next_trigger": "下一观察或执行条件",
+    "reason_codes": "结构化原因代码JSON",
+    "rule_version": "生成判断使用的规则版本",
+    "generated_at": "记录实际生成时间",
+    "payload": "聚合响应JSON快照",
     "action": "业务动作或建议动作",
     "shares": "成交或持仓份额",
     "price": "成交或市场价格",
@@ -432,6 +593,9 @@ COMMON_COLUMN_COMMENTS = {
     "execution_type": "交易来源分类",
     "avg_cost": "持仓平均成本",
     "source": "数据来源",
+    "source_reference": "外部记录或导入批次引用",
+    "position_source": "持仓计算来源",
+    "source_as_of": "持仓来源基准时间",
     "cost_method": "持仓成本计算方法",
     "updated_at": "最后更新时间",
     "created_at": "创建时间",
@@ -454,6 +618,10 @@ COMMON_COLUMN_COMMENTS = {
     "min_cash": "最低现金安全垫",
     "monthly_invest_amount": "旧版月度投入参数，仅兼容保留",
     "emergency_months": "现金安全评估周期月数",
+    "monthly_invest_capacity": "用户确认的月度持续投资能力",
+    "investment_capacity_source": "每月持续投资资金来源",
+    "capacity_created_at": "投资能力首次设置时间",
+    "capacity_updated_at": "投资能力最后更新时间",
     "strategy_name": "策略名称",
     "param_name": "策略参数名称",
     "param_value": "策略参数值",

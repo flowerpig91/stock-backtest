@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from datetime import date as _date
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from monitor import database as db
 from web.schemas import WatchlistIn
+from monitor import snapshot_service
+from monitor.database.orm_models import UserOrm
+from web import deps
 
 router = APIRouter(tags=["watchlist"])
 
@@ -17,10 +20,11 @@ def list_watchlist() -> list[dict]:
 
 
 @router.post("/watchlist")
-def add_watchlist(body: WatchlistIn) -> dict:
+def add_watchlist(body: WatchlistIn, user: UserOrm = Depends(deps.current_user)) -> dict:
     db.upsert_watchlist_item(body.code, body.name, body.region, body.qdii)
     db.upsert_etf_info(body.code, body.name, body.market, body.type,
                        body.index_name, body.currency, body.qdii)
+    snapshot_service.invalidate_dashboard(user.id)
     return _enrich(db.get_watch_item(body.code))
 
 
@@ -74,12 +78,13 @@ def initialize_watchlist_data(
 
 
 @router.delete("/watchlist/{code}")
-def remove_watchlist(code: str) -> dict:
+def remove_watchlist(code: str, user: UserOrm = Depends(deps.current_user)) -> dict:
     """只从关注列表移除，**不删除**该标的的历史数据（持仓/交易/信号都保留）——
     取关是"以后不再监控"，不是"这段投资历史没发生过"。"""
     if code not in db.watchlist_codes():
         raise HTTPException(404, f"{code} 不在关注列表中")
     db.remove_watchlist_item(code)
+    snapshot_service.invalidate_dashboard(user.id)
     return {"removed": code, "note": "历史数据已保留，仅停止日常监控"}
 
 

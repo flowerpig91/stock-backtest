@@ -55,6 +55,8 @@ CREATE TABLE IF NOT EXISTS trade_logs (
     note         TEXT DEFAULT '',
     plan_execution_id INTEGER,
     execution_type TEXT DEFAULT 'unclassified'
+    ,source TEXT DEFAULT 'manual'
+    ,source_reference TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_trade_code_date ON trade_logs(code, date);
 
@@ -77,6 +79,9 @@ CREATE TABLE IF NOT EXISTS portfolio (
     avg_cost    REAL DEFAULT 0,
     cost_method TEXT DEFAULT 'weighted',
     updated_at  TEXT
+    ,position_source TEXT DEFAULT 'trade_replay'
+    ,source_as_of TEXT
+    ,source_reference TEXT
 );
 
 -- 现金台账：只有 record_trade()/deposit()/withdraw() 能写，禁止手工绕过
@@ -120,6 +125,10 @@ CREATE TABLE IF NOT EXISTS cash_plan (
     min_cash              REAL,
     monthly_invest_amount REAL,
     emergency_months      REAL
+    ,monthly_invest_capacity REAL
+    ,investment_capacity_source TEXT
+    ,capacity_created_at TEXT
+    ,capacity_updated_at TEXT
 );
 
 -- 策略参数：规则入库，改参数不改代码
@@ -355,6 +364,11 @@ _ADDED_COLUMNS = [
     ("investment_plan", "start_date", "TEXT"),
     ("trade_logs", "plan_execution_id", "INTEGER"),
     ("trade_logs", "execution_type", "TEXT DEFAULT 'unclassified'"),
+    ("trade_logs", "source", "TEXT DEFAULT 'manual'"),
+    ("trade_logs", "source_reference", "TEXT"),
+    ("portfolio", "position_source", "TEXT DEFAULT 'trade_replay'"),
+    ("portfolio", "source_as_of", "TEXT"),
+    ("portfolio", "source_reference", "TEXT"),
     ("plan_execution", "lifecycle_status", "TEXT NOT NULL DEFAULT 'active'"),
     ("plan_execution", "available_cash_snapshot", "REAL"),
     ("plan_execution", "min_cash_snapshot", "REAL"),
@@ -365,6 +379,10 @@ _ADDED_COLUMNS = [
     ("plan_execution", "advice_reason", "TEXT"),
     ("plan_execution", "advice_generated_at", "TEXT"),
     ("plan_execution", "budget_id", "INTEGER"),
+    ("cash_plan", "monthly_invest_capacity", "REAL"),
+    ("cash_plan", "investment_capacity_source", "TEXT"),
+    ("cash_plan", "capacity_created_at", "TEXT"),
+    ("cash_plan", "capacity_updated_at", "TEXT"),
     ("premium_history", "data_status", "TEXT DEFAULT 'ok'"),
     ("premium_history", "created_at", "TEXT"),
     ("premium_history", "updated_at", "TEXT"),
@@ -599,10 +617,11 @@ def insert_trade(t: TradeLog) -> int:
         cur = conn.execute(
             "INSERT INTO trade_logs("
             "date,code,action,shares,price,gross_amount,fee,net_amount,note,"
-            "plan_execution_id,execution_type"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "plan_execution_id,execution_type,source,source_reference"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (t.date, t.code, t.action, t.shares, t.price, t.gross_amount,
-             t.fee, t.net_amount, t.note, t.plan_execution_id, t.execution_type))
+             t.fee, t.net_amount, t.note, t.plan_execution_id, t.execution_type,
+             t.source, t.source_reference))
         return cur.lastrowid
 
 
@@ -649,12 +668,15 @@ def get_latest_sync(code: str) -> PositionSyncLog | None:
 def upsert_position(p: Position) -> None:
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO portfolio(code,shares,avg_cost,cost_method,updated_at)"
-            " VALUES(?,?,?,?,?)"
+            "INSERT INTO portfolio(code,shares,avg_cost,cost_method,updated_at,"
+            "position_source,source_as_of,source_reference)"
+            " VALUES(?,?,?,?,?,?,?,?)"
             " ON CONFLICT(code) DO UPDATE SET shares=excluded.shares,"
             " avg_cost=excluded.avg_cost, cost_method=excluded.cost_method,"
-            " updated_at=excluded.updated_at",
-            (p.code, p.shares, p.avg_cost, p.cost_method, p.updated_at or _now()))
+            " updated_at=excluded.updated_at,position_source=excluded.position_source,"
+            " source_as_of=excluded.source_as_of,source_reference=excluded.source_reference",
+            (p.code, p.shares, p.avg_cost, p.cost_method, p.updated_at or _now(),
+             p.position_source, p.source_as_of, p.source_reference))
 
 
 def get_position(code: str) -> Position | None:
@@ -815,15 +837,18 @@ def get_cash_plan() -> dict | None:
 
 
 def set_cash_plan(min_cash: float, monthly_invest_amount: float,
-                  emergency_months: float) -> None:
+                  emergency_months: float,
+                  monthly_invest_capacity: float | None = None) -> None:
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO cash_plan(id,min_cash,monthly_invest_amount,emergency_months)"
-            " VALUES(1,?,?,?)"
+            "INSERT INTO cash_plan(id,min_cash,monthly_invest_amount,emergency_months,"
+            "monthly_invest_capacity) VALUES(1,?,?,?,?)"
             " ON CONFLICT(id) DO UPDATE SET min_cash=excluded.min_cash,"
             " monthly_invest_amount=excluded.monthly_invest_amount,"
-            " emergency_months=excluded.emergency_months",
-            (min_cash, monthly_invest_amount, emergency_months))
+            " emergency_months=excluded.emergency_months,"
+            " monthly_invest_capacity=excluded.monthly_invest_capacity",
+            (min_cash, monthly_invest_amount, emergency_months,
+             monthly_invest_capacity))
 
 
 # ─────────────────────────── strategy_config ───────────────────────
@@ -884,6 +909,14 @@ def set_investment_plan(code: str, frequency: str = "weekly",
             " weekday=excluded.weekday, status=excluded.status,"
             " start_date=excluded.start_date",
             (code, frequency, normal_amount, boost_ratio, weekday, status, start_date))
+
+
+def delete_investment_plan(code: str) -> bool:
+    """只删除计划配置；执行实例、交易和持仓属于历史事实，必须保留。"""
+    with get_conn() as conn:
+        cursor = conn.execute(
+            "DELETE FROM investment_plan WHERE code=?", (code,))
+        return cursor.rowcount > 0
 
 
 # ─────────────────────────── dca_checkin ────────────────────────────

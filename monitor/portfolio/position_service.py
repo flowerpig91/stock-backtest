@@ -35,7 +35,7 @@ def deposit(amount: float, date: str | None = None, note: str = "入金",
     """入金，返回现金余额。"""
     if amount <= 0:
         raise ValueError("入金金额必须为正")
-    if change_type not in {"deposit", "income", "transfer_in"}:
+    if change_type not in {"deposit", "income", "transfer_in", "dividend"}:
         raise ValueError("无效的现金流入类型")
     return db.insert_cash(
         change_type, amount, change_type, date or _today(), note)
@@ -51,7 +51,9 @@ def withdraw(amount: float, date: str | None = None, note: str = "出金") -> fl
 def record_trade(code: str, action: str, shares: float, price: float,
                  fee: float = 0.0, date: str | None = None, note: str = "",
                  plan_execution_id: int | None = None,
-                 execution_type: str = "unclassified") -> dict:
+                 execution_type: str = "unclassified",
+                 source: str = "manual",
+                 source_reference: str | None = None) -> dict:
     """
     记录一笔买/卖（模式A）。自动写 trade_logs + 对应的 account_funds，
     并重算该标的的当前持仓（recalculate_position）。
@@ -84,7 +86,8 @@ def record_trade(code: str, action: str, shares: float, price: float,
                              price=price, gross_amount=gross, fee=fee,
                              net_amount=net_amount, note=note,
                              plan_execution_id=plan_execution_id,
-                             execution_type=execution_type))
+                             execution_type=execution_type, source=source,
+                             source_reference=source_reference))
     # 2) 现金：record_trade 是唯一自动写入口，调用方不用也不该再手工记一笔
     cash_balance = db.insert_cash(action, cash_change, "trade", date,
                                   note=f"{action} {code} {shares}@{price}")
@@ -155,8 +158,19 @@ def recalculate_position(code: str) -> dict:
             if shares <= 1e-9:
                 shares, cost = 0.0, 0.0
 
+    if latest_sync:
+        position_source = (
+            "broker_sync" if latest_sync.source == "broker_sync" else "manual_adjust"
+        )
+        source_as_of = latest_sync.date
+        source_reference = str(latest_sync.id) if latest_sync.id is not None else None
+    else:
+        position_source = "trade_replay"
+        source_as_of = trades[-1].date if trades else None
+        source_reference = str(trades[-1].id) if trades and trades[-1].id else None
     pos = Position(code=code, shares=round(shares, 4), avg_cost=round(cost, 6),
-                   cost_method="weighted")
+                   cost_method="weighted", position_source=position_source,
+                   source_as_of=source_as_of, source_reference=source_reference)
     db.upsert_position(pos)
     return {"code": code, "shares": pos.shares, "avg_cost": pos.avg_cost}
 

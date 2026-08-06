@@ -5,9 +5,11 @@ from __future__ import annotations
 
 from datetime import date as _date
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from monitor import database as db
+from monitor import database as db, snapshot_service
+from monitor.database.orm_models import UserOrm
+from web import deps
 from web.schemas import AllocationIn, CashAllocationIn
 
 router = APIRouter(tags=["allocation"])
@@ -81,7 +83,7 @@ def get_allocation() -> dict:
 
 
 @router.put("/asset-allocation")
-def set_allocation(body: AllocationIn) -> dict:
+def set_allocation(body: AllocationIn, user: UserOrm = Depends(deps.current_user)) -> dict:
     if body.max_weight is not None and body.max_weight < body.target_weight:
         raise HTTPException(400, "max_weight 不能小于 target_weight")
     if body.min_weight is not None and body.min_weight > body.target_weight:
@@ -102,12 +104,15 @@ def set_allocation(body: AllocationIn) -> dict:
 
     db.set_asset_allocation(body.code, body.target_weight, body.category,
                             body.max_weight, body.min_weight)
+    snapshot_service.invalidate_dashboard(user.id)
     return db.get_asset_allocation(body.code)
 
 
 @router.put("/asset-allocation/cash")
-def set_cash_allocation(body: CashAllocationIn) -> dict:
+def set_cash_allocation(body: CashAllocationIn,
+                        user: UserOrm = Depends(deps.current_user)) -> dict:
     db.set_strategy_param("allocation", "cash_target_weight", body.target_weight * 100.0)
+    snapshot_service.invalidate_dashboard(user.id)
     target_total = sum(t.get("target_weight") or 0.0 for t in db.all_asset_allocation())
     return {
         "cash_target_weight": body.target_weight,
