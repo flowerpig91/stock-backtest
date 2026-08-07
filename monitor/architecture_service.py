@@ -13,6 +13,9 @@ from monitor.database.orm_models import (
     EtfInfoOrm, InvestmentPlanOrm, PortfolioAllocationV2Orm,
     UserPortfolioOrm, WatchlistOrm,
 )
+from monitor import snapshot_service
+from monitor.services import dashboard_service
+from monitor.services.errors import NotFoundError
 
 
 def _now() -> str:
@@ -128,7 +131,9 @@ def add_user_watchlist(user_id: int, code: str) -> dict | None:
                 "region": catalog.region or "cn", "qdii": int(bool(catalog.is_qdii)),
                 "user_id": user_id,
             })
-    return get_etf(user_id, code)
+    result = get_etf(user_id, code)
+    snapshot_service.invalidate_dashboard(user_id)
+    return result
 
 
 def remove_user_watchlist(user_id: int, code: str) -> bool:
@@ -136,7 +141,10 @@ def remove_user_watchlist(user_id: int, code: str) -> bool:
         result = session.execute(text(
             "DELETE FROM watchlist WHERE user_id=:user_id AND code=:code"
         ), {"user_id": user_id, "code": code})
-        return bool(result.rowcount)
+        removed = bool(result.rowcount)
+    if removed:
+        snapshot_service.invalidate_dashboard(user_id)
+    return removed
 
 
 def get_etf(user_id: int, code: str) -> dict | None:
@@ -297,6 +305,7 @@ def set_portfolio_allocation(user_id: int, target_type: str, target_key: str,
             row.target_weight = target_weight
             row.status = "active"
             row.updated_at = now
+    snapshot_service.invalidate_dashboard(user_id)
     return portfolio_detail(user_id)
 
 
@@ -477,6 +486,7 @@ def set_investment_capacity(user_id: int, monthly_amount: float,
                 "WHERE id=:id AND user_id=:user_id"
             ), {"amount": monthly_amount, "source": source, "now": now,
                 "id": existing, "user_id": user_id})
+    snapshot_service.invalidate_dashboard(user_id)
     return cash_allocation(user_id)
 
 
@@ -545,3 +555,44 @@ def user_status(user_id: int) -> dict:
         "facts": {"completed_count": completed, "missed_count": missed},
         "rule_version": "user-status-1.0", "data_status": "fresh",
     }
+
+
+def onboarding_status(user_id: int) -> dict:
+    result = onboarding_steps(user_id)
+    states = {row["key"]: row["completed"] for row in result["steps"]}
+    return {
+        "has_watchlist": states["watchlist"],
+        "has_plan": states["plan"],
+        "has_cash_plan": states["cash"],
+        "next_step": result["next_step"],
+    }
+
+
+def opportunities(user_id: int, limit: int) -> dict:
+    result = snapshot_service.opportunities(user_id, limit)
+    if result["as_of"] is None:
+        snapshot_service.attach_snapshot_chain(
+            user_id, dashboard_service.build_dashboard())
+        result = snapshot_service.opportunities(user_id, limit)
+    return result
+
+
+def opportunity_history(
+    user_id: int, code: str, start: str | None, end: str | None, limit: int
+) -> dict:
+    return snapshot_service.opportunity_history(user_id, code, start, end, limit)
+
+
+def observation_detail(user_id: int, code: str) -> dict:
+    result = snapshot_service.observation_detail(user_id, code)
+    if result is None:
+        raise NotFoundError("该 ETF 暂无已保存的市场观察")
+    return result
+
+
+def opportunity_history_detail(user_id: int, code: str, snapshot_date: str) -> dict:
+    result = snapshot_service.opportunity_history(
+        user_id, code, snapshot_date, snapshot_date, 1)
+    if not result["items"]:
+        raise NotFoundError("该日期没有已保存的机会判断")
+    return result["items"][0]

@@ -13,10 +13,10 @@ from web.schemas import PlanStatusIn
 
 
 class PlanOverviewTests(unittest.TestCase):
-    @patch("web.routers.plans.snapshot_service.invalidate_dashboard")
-    @patch("web.routers.plans.db.get_etf_info")
-    @patch("web.routers.plans.db.set_investment_plan")
-    @patch("web.routers.plans.db.get_investment_plan")
+    @patch("monitor.services.plan_service.snapshot_service.invalidate_dashboard")
+    @patch("monitor.services.plan_service.db.get_etf_info")
+    @patch("monitor.services.plan_service.db.set_investment_plan")
+    @patch("monitor.services.plan_service.db.get_investment_plan")
     def test_plan_can_pause_and_resume_without_replacing_configuration(
         self, get_plan, set_plan, etf, invalidate,
     ) -> None:
@@ -40,8 +40,8 @@ class PlanOverviewTests(unittest.TestCase):
         self.assertEqual(set_plan.call_args.kwargs["normal_amount"], 1500)
         invalidate.assert_called_once_with(7)
 
-    @patch("web.routers.plans.snapshot_service.invalidate_dashboard")
-    @patch("web.routers.plans.db.delete_investment_plan", return_value=True)
+    @patch("monitor.services.plan_service.snapshot_service.invalidate_dashboard")
+    @patch("monitor.services.plan_service.db.delete_investment_plan", return_value=True)
     def test_delete_plan_preserves_history_contract(
         self, delete, invalidate,
     ) -> None:
@@ -58,8 +58,8 @@ class PlanOverviewTests(unittest.TestCase):
     @patch("monitor.discipline.is_plan_due_on", return_value=False)
     @patch("monitor.strategy.cash_defense.suggested_monthly_invest",
            return_value=5000)
-    @patch("web.routers.plans.db.all_etf_info")
-    @patch("web.routers.plans.db.get_investment_plans")
+    @patch("monitor.services.plan_service.db.all_etf_info")
+    @patch("monitor.services.plan_service.db.get_investment_plans")
     def test_plan_list_contains_catalog_name(
         self, plans, catalog, _monthly, _due, scheduled, _first_dates,
     ) -> None:
@@ -79,7 +79,7 @@ class PlanOverviewTests(unittest.TestCase):
     @patch("monitor.plan_execution_service.refresh_execution_statuses")
     @patch("monitor.plan_execution_service.generate_execution_instances")
     @patch("monitor.plan_execution_service.list_execution_instances")
-    @patch("web.routers.plans.db.get_investment_plans")
+    @patch("monitor.services.plan_service.db.get_investment_plans")
     def test_overview_uses_settled_execution_semantics(
         self, plans, executions, _generate, _refresh,
     ) -> None:
@@ -119,7 +119,7 @@ class PlanOverviewTests(unittest.TestCase):
     @patch("monitor.plan_execution_service.generate_execution_instances")
     @patch("monitor.plan_execution_service.list_execution_instances",
            return_value=[])
-    @patch("web.routers.plans.db.get_investment_plans", return_value=[])
+    @patch("monitor.services.plan_service.db.get_investment_plans", return_value=[])
     def test_empty_overview_has_no_fake_rate(self, *_mocks) -> None:
         result = get_plan_overview(months=1)
 

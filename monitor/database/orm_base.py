@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
+from functools import wraps
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
@@ -16,6 +18,8 @@ class Base(DeclarativeBase):
 _engine = None
 _engine_url: str | None = None
 _session_factory = None
+_current_session: ContextVar[object | None] = ContextVar(
+    "etf_keep_current_session", default=None)
 
 
 def get_engine(url: str | None = None):
@@ -39,8 +43,13 @@ def configure_engine(url: str) -> None:
 
 @contextmanager
 def session_scope():
+    existing = _current_session.get()
+    if existing is not None:
+        yield existing
+        return
     get_engine()
     session = _session_factory()
+    token = _current_session.set(session)
     try:
         yield session
         session.commit()
@@ -48,7 +57,24 @@ def session_scope():
         session.rollback()
         raise
     finally:
+        _current_session.reset(token)
         session.close()
+
+
+transaction_scope = session_scope
+
+
+def current_session():
+    return _current_session.get()
+
+
+def transactional(func):
+    """Run one service command in a single, nestable MySQL transaction."""
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        with transaction_scope():
+            return func(*args, **kwargs)
+    return wrapped
 
 
 def create_schema(url: str | None = None) -> None:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
+from monitor.database.orm_base import transactional
 
 from monitor import database as db, premium_monitor
 
@@ -71,6 +72,7 @@ def premium_history(code: str, days: int = Query(default=365, le=1825)) -> dict:
 
 
 @router.post("/premium-history/backfill")
+@transactional
 def backfill_premium(code: str, days: int = Query(default=183, ge=30, le=365)) -> dict:
     """QDII 回补溢价和净值；普通 ETF 只回补单位净值。"""
     watch = db.get_watch_item(code)

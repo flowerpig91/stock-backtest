@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
+from monitor.database.orm_base import transactional
 
 from monitor import database as db
 from web.schemas import SignalAckIn
@@ -15,6 +16,7 @@ def list_signals(limit: int = Query(default=50, le=500)) -> list[dict]:
 
 
 @router.patch("/signals/{signal_id}/ack")
+@transactional
 def ack_signal(signal_id: int, body: SignalAckIn) -> dict:
     """标记已查看/已处理。复盘时能回答"这条提醒我到底有没有处理"，
     而不是只有系统单方面知道自己发过通知。"""

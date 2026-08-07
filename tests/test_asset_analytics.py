@@ -11,18 +11,18 @@ from web.schemas import CashIn
 
 
 class AssetAnalyticsTests(unittest.TestCase):
-    @patch("web.routers.positions.ps.deposit", return_value=101_000)
+    @patch("monitor.services.asset_service.ps.deposit", return_value=101_000)
     def test_dividend_uses_existing_cash_ledger(self, deposit) -> None:
         result = change_cash(CashIn(action="dividend", amount=1000))
 
         self.assertEqual(result["balance"], 101_000)
         self.assertEqual(deposit.call_args.kwargs["change_type"], "dividend")
 
-    @patch("web.routers.positions.db.get_snapshots")
-    @patch("web.routers.positions.db.get_account_funds")
-    @patch("web.routers.positions.db.get_trades")
-    @patch("web.routers.positions.db.all_etf_info")
-    @patch("web.routers.positions._current_assets")
+    @patch("monitor.services.asset_service.db.get_snapshots")
+    @patch("monitor.services.asset_service.db.get_account_funds")
+    @patch("monitor.services.asset_service.db.get_trades")
+    @patch("monitor.services.asset_service.db.all_etf_info")
+    @patch("monitor.services.asset_service._current_assets")
     def test_analytics_are_derived_from_financial_facts(
         self, assets, catalog, trades, funds, snapshots,
     ) -> None:
@@ -57,8 +57,8 @@ class AssetAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["performance"]["current_position_return_rate"], .0625)
         self.assertEqual(result["cash_ratio_trend"][0]["cash_ratio"], .15)
 
-    @patch("web.routers.positions.db.get_cash", return_value=90_000)
-    @patch("web.routers.positions.db.get_account_funds")
+    @patch("monitor.services.asset_service.db.get_cash", return_value=90_000)
+    @patch("monitor.services.asset_service.db.get_account_funds")
     def test_cash_flows_have_user_facing_labels(self, funds, _cash) -> None:
         funds.return_value = [{
             "id": 1, "date": "2026-08-05", "change_type": "buy",
@@ -71,7 +71,7 @@ class AssetAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["direction"], "out")
         self.assertFalse(result["has_more"])
 
-    @patch("web.routers.positions.list_trades")
+    @patch("monitor.services.asset_service.list_trades")
     def test_trade_pagination_returns_next_offset(self, trades) -> None:
         trades.return_value = [{"id": value} for value in range(5)]
 

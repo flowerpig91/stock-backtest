@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from monitor.database.orm_base import transactional
 
 from monitor import database as db, snapshot_service
 from monitor.database.orm_models import UserOrm
@@ -30,6 +31,7 @@ def get_strategy_config() -> dict:
 
 
 @router.put("/strategy-config")
+@transactional
 def set_strategy_config(body: StrategyParamIn) -> dict:
     if body.strategy_name not in _KNOWN_STRATEGIES:
         raise HTTPException(400, f"未知策略组：{body.strategy_name}")
@@ -48,6 +50,7 @@ def get_cash_plan() -> dict:
 
 
 @router.put("/cash-plan")
+@transactional
 def set_cash_plan(body: CashPlanIn, user: UserOrm = Depends(deps.current_user)) -> dict:
     from monitor.strategy import cash_defense
     db.set_cash_plan(body.min_cash, body.monthly_invest_amount, body.emergency_months,
@@ -63,6 +66,7 @@ def get_system_config() -> dict:
 
 
 @router.put("/system-config")
+@transactional
 def set_system_config(body: SystemConfigIn) -> dict:
     if body.key.lower() in _FORBIDDEN_CONFIG_KEYS:
         raise HTTPException(

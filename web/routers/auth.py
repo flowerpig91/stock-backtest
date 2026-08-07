@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 from fastapi import APIRouter, Depends, HTTPException, status
+from monitor.database.orm_base import transactional
 
 from monitor import auth
 from monitor.database.orm_models import UserOrm
@@ -26,6 +27,7 @@ class ChangePasswordRequest(BaseModel):
 
 
 @router.post("/login")
+@transactional
 def login(body: LoginRequest) -> dict:
     user = auth.authenticate(body.username.strip(), body.password)
     if not user:
@@ -40,6 +42,7 @@ def login(body: LoginRequest) -> dict:
 
 
 @router.post("/refresh")
+@transactional
 def refresh(body: RefreshRequest) -> dict:
     result = auth.refresh_tokens(body.refresh_token)
     if not result:
@@ -52,6 +55,7 @@ def refresh(body: RefreshRequest) -> dict:
 
 
 @router.post("/logout")
+@transactional
 def logout(
     body: RefreshRequest,
     user: UserOrm = Depends(deps.current_user),
@@ -66,6 +70,7 @@ def me(user: UserOrm = Depends(deps.current_user)) -> dict:
 
 
 @router.put("/password")
+@transactional
 def change_password(
     body: ChangePasswordRequest,
     user: UserOrm = Depends(deps.current_user),

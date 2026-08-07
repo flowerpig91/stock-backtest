@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
+from monitor.database.orm_base import transactional
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -69,6 +70,7 @@ def current_profile(user: UserOrm = Depends(deps.current_user)) -> dict:
 
 
 @router.patch("/me")
+@transactional
 def update_profile(
     body: ProfileUpdate,
     user: UserOrm = Depends(deps.current_user),
@@ -83,6 +85,7 @@ def update_profile(
 
 
 @router.put("/me/password")
+@transactional
 def update_password(
     body: PasswordUpdate,
     user: UserOrm = Depends(deps.current_user),
@@ -93,6 +96,7 @@ def update_password(
 
 
 @router.post("/devices")
+@transactional
 def register_device(
     body: DeviceIn,
     user: UserOrm = Depends(deps.current_user),
@@ -123,6 +127,7 @@ def register_device(
 
 
 @router.delete("/devices/{device_id}")
+@transactional
 def remove_device(
     device_id: str,
     user: UserOrm = Depends(deps.current_user),
@@ -148,6 +153,7 @@ def get_notification_preferences(
 
 
 @router.put("/notification-preferences")
+@transactional
 def set_notification_preferences(
     body: NotificationPreferencesIn,
     user: UserOrm = Depends(deps.current_user),

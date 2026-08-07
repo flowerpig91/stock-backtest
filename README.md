@@ -130,6 +130,13 @@ stock-backtest/
 │   │   ├── dca_plan.py          定投金额规则
 │   │   └── opportunity_score.py 观察等级
 │   ├── notification/            通知服务和 Telegram 适配
+│   ├── services/
+│   │   ├── dashboard_service.py 首页聚合与扫描入口
+│   │   ├── plan_service.py      计划列表、总览、状态和执行记录
+│   │   ├── asset_service.py     持仓、交易、现金与资产分析
+│   │   ├── allocation_service.py 配置计算与写入编排
+│   │   ├── watchlist_service.py 关注标的与初始化编排
+│   │   └── errors.py            与 HTTP 无关的业务异常
 │   ├── plan_execution_service.py 计划实例生成、完成和状态同步
 │   ├── snapshot_service.py      机会、用户决策和 Dashboard 快照
 │   ├── architecture_service.py  Portfolio、Catalog、Onboarding 等应用服务
@@ -174,7 +181,7 @@ iOS / Web
        校验输入
        调用 Service / Repository
        组装响应
-  -> monitor.*_service / monitor.portfolio / monitor.strategy
+  -> monitor.services / monitor.*_service / monitor.portfolio / monitor.strategy
        业务编排和规则计算
   -> monitor.database
        统一数据访问
@@ -203,6 +210,26 @@ iOS / Web
 3. 只有需要复用现有参数化查询时才修改 `mysql_queries.py`。
 4. 在 `database/__init__.py` 显式导出稳定仓储方法。
 5. Service 和 Router 只依赖 `monitor.database`，不依赖具体实现文件。
+
+### 4.3 写事务
+
+所有 `POST`、`PUT`、`PATCH`、`DELETE` 写接口使用
+`monitor.database.orm_base.transactional` 建立事务边界。Service 内部调用的 ORM
+Session 和 `mysql_queries` 参数化查询会复用同一 Session/Connection；嵌套调用不会
+提前提交。
+
+以记录交易为例，以下操作必须原子完成：
+
+```text
+trade_logs
+  + account_funds
+  + portfolio
+  + plan_execution / investment_budget（有关联计划时）
+  + dashboard snapshot invalidation
+```
+
+任意一步抛出异常，外层事务统一 rollback。不要在 Repository 方法中捕获并吞掉
+数据库异常，也不要在一个写 Service 中手工创建多个独立 Engine/Session。
 
 ### 4.3 Model 分类
 
@@ -424,4 +451,3 @@ export ETF_DISABLE_SCHEDULER=1
 ---
 
 本项目用于长期投资计划、执行和复盘管理，不提供交易执行，也不构成投资建议。
-

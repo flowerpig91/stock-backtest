@@ -108,11 +108,11 @@ class CashAllocationTests(unittest.TestCase):
         self.assertEqual(result["action"], "rebalance_needed")
 
     def test_api_exposes_explicit_portfolio_and_etf_ratios(self):
-        with patch("web.routers.allocation.db.get_positions", return_value=[]), \
-                patch("web.routers.allocation.db.all_etf_info", return_value=[]), \
-                patch("web.routers.allocation.db.get_daily_reports", return_value=[]), \
-                patch("web.routers.allocation.db.all_asset_allocation", return_value=[]), \
-                patch("web.routers.allocation.db.get_strategy_params",
+        with patch("monitor.services.allocation_service.db.get_positions", return_value=[]), \
+                patch("monitor.services.allocation_service.db.all_etf_info", return_value=[]), \
+                patch("monitor.services.allocation_service.db.get_daily_reports", return_value=[]), \
+                patch("monitor.services.allocation_service.db.all_asset_allocation", return_value=[]), \
+                patch("monitor.services.allocation_service.db.get_strategy_params",
                       return_value={"cash_target_weight": 20}), \
                 patch("monitor.portfolio.asset_calculator.calculate", return_value={
                     "cash": 80_000, "stock_value": 20_000, "total_asset": 100_000,

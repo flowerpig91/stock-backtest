@@ -133,8 +133,14 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
 
 app.include_router(auth.router, prefix="/api")
 app.include_router(auth.router, prefix="/api/v1")
-app.include_router(ios.router, prefix="/api/v1")
-app.include_router(architecture.router, prefix="/api/v1")
+app.include_router(
+    ios.router, prefix="/api/v1",
+    dependencies=[Depends(deps.token_required)],
+)
+app.include_router(
+    architecture.router, prefix="/api/v1",
+    dependencies=[Depends(deps.token_required)],
+)
 
 for r in (dashboard, positions, allocation, watchlist, plans, budgets,
           strategy, signals, premium, discipline, review, wealth,

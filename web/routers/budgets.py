@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import APIRouter, HTTPException, Query
+from monitor.database.orm_base import transactional
 
 from monitor import funding_capacity, investment_budget
 from web.schemas import InvestmentBudgetIn
@@ -36,6 +37,7 @@ def get_investment_budget(period: str | None = None) -> dict:
 
 
 @router.put("/investment-budget")
+@transactional
 def set_investment_budget(body: InvestmentBudgetIn) -> dict:
     try:
         investment_budget.set_budget(

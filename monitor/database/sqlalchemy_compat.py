@@ -7,7 +7,7 @@ from contextlib import contextmanager
 
 from sqlalchemy import text
 
-from monitor.database.orm_base import get_engine
+from monitor.database.orm_base import current_session, get_engine
 
 
 class RowAdapter(Mapping):
@@ -149,5 +149,9 @@ class ConnectionAdapter:
 
 @contextmanager
 def get_compat_connection():
+    session = current_session()
+    if session is not None:
+        yield ConnectionAdapter(session.connection())
+        return
     with get_engine().begin() as connection:
         yield ConnectionAdapter(connection)
