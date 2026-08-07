@@ -82,6 +82,27 @@ REDIS_QUOTE_TTL_SECONDS = int(os.getenv("REDIS_QUOTE_TTL_SECONDS", "900"))
 REDIS_CONNECT_TIMEOUT_SECONDS = float(os.getenv("REDIS_CONNECT_TIMEOUT_SECONDS", "1"))
 REDIS_SOCKET_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "1"))
 
+# 市场日线 Provider 主备顺序。业务代码不包含供应商选择逻辑。
+MARKET_DATA_ROUTES = {
+    "daily_bar.cn_etf.forward": ["baostock", "akshare"],
+    "daily_bar.cn_etf.none": ["akshare", "baostock"],
+    "daily_bar.cn_etf.backward": ["baostock", "akshare"],
+    "daily_bar.us_etf.forward": ["yfinance"],
+    "daily_bar.us_etf.none": ["yfinance"],
+    "daily_bar.hk_etf.forward": ["yfinance"],
+    "daily_bar.hk_etf.none": ["yfinance"],
+}
+MARKET_DATA_WORKER_INTERVAL_SECONDS = int(os.getenv(
+    "MARKET_DATA_WORKER_INTERVAL_SECONDS", "30"))
+MARKET_DATA_WORKER_BATCH_SIZE = int(os.getenv("MARKET_DATA_WORKER_BATCH_SIZE", "5"))
+MARKET_DATA_INITIAL_LOOKBACK_DAYS = int(os.getenv(
+    "MARKET_DATA_INITIAL_LOOKBACK_DAYS", "550"))
+MARKET_DATA_MAX_ATTEMPTS = int(os.getenv("MARKET_DATA_MAX_ATTEMPTS", "4"))
+MARKET_DATA_RETRY_BASE_SECONDS = int(os.getenv(
+    "MARKET_DATA_RETRY_BASE_SECONDS", "30"))
+MARKET_DATA_RUNNING_TIMEOUT_SECONDS = int(os.getenv(
+    "MARKET_DATA_RUNNING_TIMEOUT_SECONDS", "1800"))
+
 # ─────────────────────── 程序日志 ────────────────────────────────────
 LOG_DIR = ROOT_DIR / "logs"
 LOG_DIR.mkdir(exist_ok=True)

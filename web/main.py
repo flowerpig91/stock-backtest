@@ -30,8 +30,8 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from web import deps  # noqa: E402
 from web.routers import (  # noqa: E402
-    allocation, architecture, auth, budgets, dashboard, discipline, ios, plans, positions,
-    premium, review, signals, strategy, watchlist, wealth, wealth_archive,
+    allocation, architecture, auth, budgets, dashboard, discipline, ios, market_data,
+    plans, positions, premium, review, signals, strategy, watchlist, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
 
@@ -54,9 +54,14 @@ def _start_scheduler():
     from apscheduler.triggers.cron import CronTrigger
 
     from monitor import config
-    from monitor.scheduler import run_once, run_overnight
+    from monitor.scheduler import run_market_data_worker, run_once, run_overnight
 
     sched = BackgroundScheduler(timezone=config.TIMEZONE)
+    sched.add_job(
+        run_market_data_worker, "interval",
+        seconds=config.MARKET_DATA_WORKER_INTERVAL_SECONDS,
+        id="market_data_worker", max_instances=1, coalesce=True,
+    )
     for hh, mm in config.FULL_SCAN_TIMES:
         sched.add_job(run_once,
                       CronTrigger(day_of_week=config.SCAN_DAYS_OF_WEEK,
@@ -93,7 +98,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ETF Keep", version="1.5", lifespan=lifespan,
-              description="个人 ETF 定投驾驶舱：不做交易执行，只做展示/记录/建议。")
+              description="ETF Keep 中文 API 文档：面向境内上市 ETF 的定投、持仓、观察和市场数据管理。")
 
 
 @app.middleware("http")
@@ -143,7 +148,7 @@ app.include_router(
 )
 
 for r in (dashboard, positions, allocation, watchlist, plans, budgets,
-          strategy, signals, premium, discipline, review, wealth,
+          strategy, signals, premium, discipline, review, wealth, market_data,
           wealth_archive):
     app.include_router(r.router, prefix="/api",
                        dependencies=[Depends(deps.token_required)])
@@ -156,6 +161,10 @@ def health() -> dict:
     """健康检查，不需要 token（供反代/监控探活用，不泄露任何数据）。"""
     from monitor.infrastructure import redis_health
     return {"status": "ok", "redis": redis_health()}
+
+
+from web.openapi_cn import install_chinese_openapi  # noqa: E402
+install_chinese_openapi(app)
 
 
 if FRONTEND_DIST.is_dir():

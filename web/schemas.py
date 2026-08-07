@@ -124,6 +124,47 @@ class WatchlistIn(BaseModel):
     currency: str = "CNY"
 
 
+class MarketDataBackfillIn(BaseModel):
+    """管理员创建 ETF 日线历史回补任务的请求。"""
+    symbol: str = Field(min_length=1, max_length=32,
+                        description="境内上市 ETF 六位证券代码")
+    market: Literal["CN"] = Field(default="CN", description="交易市场，固定为 CN")
+    start_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$",
+                            description="回补开始日期，格式 YYYY-MM-DD")
+    end_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$",
+                          description="回补结束日期，格式 YYYY-MM-DD")
+    adjustment: Literal["none", "forward", "backward"] = Field(
+        default="forward", description="复权方式：不复权/前复权/后复权")
+
+
+class MarketDataJobOut(BaseModel):
+    """市场数据同步任务的完整状态。"""
+    id: int = Field(description="同步任务 ID")
+    instrument_id: int = Field(description="ETF 内部唯一标识")
+    data_type: str = Field(description="数据类型，如 daily_bar、unit_nav")
+    adjustment: str | None = Field(default=None, description="复权方式")
+    start_date: str | None = Field(default=None, description="请求开始日期")
+    end_date: str | None = Field(default=None, description="请求结束日期")
+    trigger_type: str = Field(description="触发来源，如定时、用户新增或管理员回补")
+    priority: int = Field(description="任务优先级，数值越大越优先")
+    status: str = Field(description="任务状态")
+    idempotency_key: str = Field(description="防止重复创建的幂等键")
+    requested_by_user_id: int | None = Field(default=None, description="发起用户 ID")
+    attempt_count: int = Field(description="已尝试次数")
+    next_retry_at: str | None = Field(default=None, description="下次允许重试时间")
+    error_code: str | None = Field(default=None, description="最近一次失败代码")
+    error_message: str | None = Field(default=None, description="最近一次失败详情")
+    created_at: str = Field(description="任务创建时间")
+    started_at: str | None = Field(default=None, description="最近一次开始时间")
+    finished_at: str | None = Field(default=None, description="最近一次结束时间")
+
+
+class MarketDataJobActionOut(BaseModel):
+    """创建或重试同步任务的简要结果。"""
+    job_id: int = Field(description="市场数据同步任务 ID")
+    status: str = Field(description="任务当前状态")
+
+
 class StrategyParamIn(BaseModel):
     strategy_name: str
     param_name: str

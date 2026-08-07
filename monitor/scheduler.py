@@ -27,11 +27,51 @@ def run_once() -> None:
     from monitor.summary import build_summary
 
     scheduler_status.mark_full_scan_started()
-    result = run_scan()
+    from monitor.market_data.observation_worker import prepare_market_data_for_scan
+    prepared = prepare_market_data_for_scan()
+    result = run_scan(snapshots=prepared["quotes"]["data"])
     scheduler_status.mark_full_scan_completed()
     from monitor import snapshot_service
     snapshot_service.invalidate_all_dashboards()
     logger.info("完整扫描执行完成\n%s", build_summary(result))
+    _submit_close_daily_jobs()
+
+
+def _submit_close_daily_jobs() -> list[int]:
+    """收盘任务只投递增量日线；上午扫描不采集未收盘日线。"""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    if datetime.now(ZoneInfo(config.TIMEZONE)).hour < 15:
+        return []
+    from monitor import database as db
+    from monitor.market_data.sync_service import submit_code_daily_sync
+    codes = list(dict.fromkeys(
+        db.watchlist_codes()
+        + [row["code"] for row in db.get_investment_plans()
+           if row.get("status") == "active"]
+        + [position.code for position in db.get_positions(nonzero=True)]
+    ))
+    job_ids = []
+    for code in codes:
+        try:
+            job = submit_code_daily_sync(
+                code, trigger_type="scheduled", priority=50)
+            job_ids.append(int(job["id"]))
+        except Exception:  # noqa: BLE001
+            logger.exception("提交 %s 收盘日线同步任务失败", code)
+    logger.info("已提交 %d 个收盘日线同步任务", len(job_ids))
+    return job_ids
+
+
+def run_market_data_worker() -> None:
+    """短任务轮询；MySQL pending表保证Redis通知丢失时任务仍可执行。"""
+    try:
+        from monitor.market_data.sync_service import run_pending_jobs
+        results = run_pending_jobs()
+        if results:
+            logger.info("市场数据Worker处理 %d 个任务", len(results))
+    except Exception:  # noqa: BLE001
+        logger.exception("市场数据Worker执行失败")
 
 
 def run_overnight() -> None:
@@ -47,6 +87,11 @@ def start_scheduler() -> None:
     from apscheduler.triggers.cron import CronTrigger
 
     sched = BlockingScheduler(timezone=config.TIMEZONE)
+    sched.add_job(
+        run_market_data_worker, "interval",
+        seconds=config.MARKET_DATA_WORKER_INTERVAL_SECONDS,
+        id="market_data_worker", max_instances=1, coalesce=True,
+    )
     for hh, mm in config.FULL_SCAN_TIMES:
         sched.add_job(
             run_once,

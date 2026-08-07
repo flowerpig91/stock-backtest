@@ -1,0 +1,283 @@
+"""Collect public observation inputs before business scans.
+
+This is the only monitor-layer entry allowed to call realtime/NAV/valuation
+providers. scan.py and API services consume QueryService or stored facts only.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import date, datetime, timedelta
+
+from monitor import database as db
+from monitor.database.orm_base import session_scope
+from monitor.market_data import repository
+from monitor.market_data.providers import (
+    AkShareNavProvider, AkShareRealtimeProvider, AkShareValuationProvider,
+)
+from monitor.market_data.sync_service import ensure_legacy_instrument, normalize_market
+from monitor.market_data.query_service import market_data_query
+
+logger = logging.getLogger(__name__)
+
+
+def active_codes() -> list[str]:
+    return list(dict.fromkeys(
+        db.watchlist_codes()
+        + [row["code"] for row in db.get_investment_plans()
+           if row.get("status") == "active"]
+        + [position.code for position in db.get_positions(nonzero=True)]
+    ))
+
+
+def prepare_market_data_for_scan(codes: list[str] | None = None,
+                                 persist: bool = True) -> dict:
+    codes = codes or active_codes()
+    jobs = submit_observation_jobs(codes, include_persistent=persist)
+    quote_result = execute_quote_jobs(jobs["realtime_quote"])
+    nav_results, valuation_results = {}, {}
+    if persist:
+        for job in jobs["unit_nav"]:
+            nav_results[str(job["symbol"])] = execute_observation_job(job)
+        for job in jobs["valuation"]:
+            valuation_results[str(job["symbol"])] = execute_observation_job(job)
+    return {
+        "quotes": quote_result,
+        "navs": nav_results,
+        "valuations": valuation_results,
+    }
+
+
+def submit_observation_jobs(codes: list[str], *, include_persistent: bool = True,
+                            enqueue: bool = False) -> dict[str, list[dict]]:
+    """Create per-instrument jobs; quote jobs are later executed as one provider batch."""
+    from monitor.infrastructure import get_job_queue
+    from monitor.market_data.sync_service import QUEUE_NAME
+
+    now = datetime.now().astimezone()
+    bucket_minute = (now.minute // 5) * 5
+    quote_bucket = now.replace(minute=bucket_minute, second=0,
+                               microsecond=0).isoformat(timespec="minutes")
+    today = date.today()
+    jobs: dict[str, list[dict]] = {
+        "realtime_quote": [], "unit_nav": [], "valuation": []}
+    for code in codes:
+        instrument = _instrument_for_code(code)
+        definitions = [(
+            "realtime_quote", None, today.isoformat(), today.isoformat(),
+            f"{instrument.instrument_id}:realtime_quote:{quote_bucket}:v1", 100,
+        )]
+        if include_persistent:
+            definitions.extend([
+                ("unit_nav", None, (today - timedelta(days=13)).isoformat(),
+                 today.isoformat(),
+                 f"{instrument.instrument_id}:unit_nav:{today.isoformat()}:v1", 60),
+                ("valuation", None, today.isoformat(), today.isoformat(),
+                 f"{instrument.instrument_id}:valuation:{today.isoformat()}:v1", 40),
+            ])
+        for data_type, adjustment, start, end, key, priority in definitions:
+            job = repository.create_sync_job(
+                instrument_id=instrument.instrument_id, data_type=data_type,
+                adjustment=adjustment, start_date=start, end_date=end,
+                trigger_type="scheduled", priority=priority,
+                idempotency_key=key)
+            job["symbol"] = code
+            jobs[data_type].append(job)
+            if enqueue and job["status"] == "pending":
+                get_job_queue().enqueue(QUEUE_NAME, {"job_id": int(job["id"])})
+    return jobs
+
+
+def _failure(job: dict, exc: Exception) -> dict:
+    from monitor import config
+    updated = repository.fail_or_retry_job(
+        int(job["id"]), error_code=exc.__class__.__name__,
+        error_message=str(exc), max_attempts=config.MARKET_DATA_MAX_ATTEMPTS,
+        base_delay_seconds=config.MARKET_DATA_RETRY_BASE_SECONDS)
+    return {"job_id": int(job["id"]), "status": updated["status"],
+            "next_retry_at": updated.get("next_retry_at"), "error": str(exc)}
+
+
+def _finish_batch_failure(job: dict, batch_id: str, exc: Exception) -> dict:
+    """批次失败和任务退避状态必须原子提交。"""
+    from monitor import config
+    with session_scope():
+        repository.finish_fetch_batch(batch_id, "failed", error_message=str(exc))
+        updated = repository.fail_or_retry_job(
+            int(job["id"]), error_code=exc.__class__.__name__,
+            error_message=str(exc), max_attempts=config.MARKET_DATA_MAX_ATTEMPTS,
+            base_delay_seconds=config.MARKET_DATA_RETRY_BASE_SECONDS)
+    return {"job_id": int(job["id"]), "status": updated["status"],
+            "next_retry_at": updated.get("next_retry_at"), "error": str(exc)}
+
+
+def execute_quote_jobs(jobs: list[dict]) -> dict:
+    all_codes = [str(job["symbol"]) for job in jobs]
+    cached_data = market_data_query.get_latest_quotes(all_codes)
+    pending = [job for job in jobs if job.get("status") == "pending"]
+    if not pending:
+        return {"requested": len(all_codes), "received": len(cached_data),
+                "cached": len(cached_data), "data": cached_data, "jobs": []}
+    for job in pending:
+        repository.mark_job_running(int(job["id"]))
+    codes = [str(job["symbol"]) for job in pending]
+    batch_by_job = {int(job["id"]): uuid.uuid4().hex for job in pending}
+    for job in pending:
+        repository.start_fetch_batch(
+            batch_id=batch_by_job[int(job["id"])], job_id=int(job["id"]),
+            instrument_id=int(job["instrument_id"]), data_type="realtime_quote",
+            provider="akshare", provider_symbol=str(job["symbol"]),
+            requested_start=job.get("start_date"), requested_end=job.get("end_date"))
+    try:
+        snapshots = AkShareRealtimeProvider().fetch_quotes(codes)
+    except Exception as exc:  # noqa: BLE001
+        results = []
+        for job in pending:
+            results.append(_finish_batch_failure(
+                job, batch_by_job[int(job["id"])], exc))
+        return {"requested": len(all_codes), "received": len(cached_data),
+                "cached": len(cached_data), "data": cached_data, "jobs": results}
+    cached = market_data_query.cache_quotes(snapshots)
+    combined = {**cached_data, **snapshots}
+    results = []
+    for job in pending:
+        code, job_id = str(job["symbol"]), int(job["id"])
+        if code in snapshots:
+            with session_scope():
+                repository.finish_fetch_batch(
+                    batch_by_job[job_id], "succeeded", received_count=1,
+                    accepted_count=1)
+                repository.finish_job(job_id, "succeeded")
+            results.append({"job_id": job_id, "status": "succeeded"})
+        else:
+            exc = ValueError(f"实时行情未返回标的：{code}")
+            results.append(_finish_batch_failure(
+                job, batch_by_job[job_id], exc))
+    return {"requested": len(all_codes), "received": len(combined),
+            "cached": cached, "data": combined, "jobs": results}
+
+
+def execute_observation_job(job: dict) -> dict:
+    if job.get("status") == "succeeded":
+        return {"job_id": int(job["id"]), "status": "succeeded", "written": 0}
+    if job.get("status") != "pending":
+        return {"job_id": int(job["id"]), "status": str(job.get("status")),
+                "written": 0, "error": job.get("error_message")}
+    job_id, instrument_id = int(job["id"]), int(job["instrument_id"])
+    repository.mark_job_running(job_id)
+    instrument = repository.get_instrument(instrument_id)
+    if instrument is None:
+        return _failure(job, KeyError(f"标的不存在：{instrument_id}"))
+    batch_id = uuid.uuid4().hex
+    data_type = str(job["data_type"])
+    provider_name = "akshare_unit_nav" if data_type == "unit_nav" else "akshare_legulegu"
+    repository.start_fetch_batch(
+        batch_id=batch_id, job_id=job_id, instrument_id=instrument_id,
+        data_type=data_type, provider=provider_name,
+        provider_symbol=instrument.symbol, requested_start=job.get("start_date"),
+        requested_end=job.get("end_date"))
+    try:
+        if data_type == "unit_nav":
+            if instrument.market != "CN":
+                rows = []
+            else:
+                rows = AkShareNavProvider().fetch_navs(
+                    instrument.symbol, date.fromisoformat(job["start_date"]),
+                    date.fromisoformat(job["end_date"]))
+            written = len(rows)
+        elif data_type == "valuation":
+            payload = AkShareValuationProvider().fetch_valuation(instrument.symbol)
+            quality = "valid" if payload.get("available") else "partial"
+            written = 1
+        else:
+            raise ValueError(f"不支持的Observation任务类型：{data_type}")
+        # 外部请求已结束；事实/兼容投影、批次和任务状态同事务提交。
+        with session_scope():
+            if data_type == "unit_nav":
+                written = repository.upsert_fund_navs(
+                    instrument_id, rows, provider=provider_name,
+                    batch_id=batch_id)
+                for row in rows:
+                    db.upsert_unit_nav(
+                        row["date"], instrument.symbol, row["unit_nav"],
+                        provider_name)
+            else:
+                repository.upsert_valuation(
+                    instrument_id, job["end_date"], payload, provider=provider_name,
+                    batch_id=batch_id, quality_status=quality,
+                    quality_message=(payload.get("note")
+                                     if quality != "valid" else None))
+            repository.finish_fetch_batch(
+                batch_id, "succeeded", received_count=written,
+                accepted_count=written)
+            repository.finish_job(job_id, "succeeded")
+        return {"job_id": job_id, "status": "succeeded", "written": written,
+                "batch_id": batch_id}
+    except Exception as exc:  # noqa: BLE001
+        return _finish_batch_failure(job, batch_id, exc)
+
+
+def refresh_realtime_quotes(codes: list[str]) -> dict:
+    if not codes:
+        return {"requested": 0, "received": 0, "cached": 0, "data": {}}
+    snapshots = AkShareRealtimeProvider().fetch_quotes(codes)
+    cached = market_data_query.cache_quotes(snapshots)
+    return {"requested": len(codes), "received": len(snapshots),
+            "cached": cached, "data": snapshots}
+
+
+def _instrument_for_code(code: str):
+    info = db.get_etf_info(code)
+    watch = db.get_watch_item(code)
+    market = normalize_market(
+        info.market if info else (watch.get("region") if watch else "CN"))
+    return ensure_legacy_instrument(
+        code, market, name=info.name if info else (watch.get("name", "") if watch else ""),
+        currency=info.currency if info else None)
+
+
+def refresh_recent_navs(codes: list[str], days: int = 14) -> dict:
+    provider = AkShareNavProvider()
+    end, start = date.today(), date.today() - timedelta(days=max(days, 1) - 1)
+    results = {}
+    for code in codes:
+        try:
+            instrument = _instrument_for_code(code)
+            if instrument.market != "CN":
+                results[code] = {"written": 0, "status": "not_applicable"}
+                continue
+            rows = provider.fetch_navs(code, start, end)
+            batch_id = uuid.uuid4().hex
+            written = repository.upsert_fund_navs(
+                instrument.instrument_id, rows, provider=provider.name,
+                batch_id=batch_id)
+            # Compatibility projection for existing premium/history APIs.
+            for row in rows:
+                db.upsert_unit_nav(row["date"], code, row["unit_nav"], provider.name)
+            results[code] = {"written": written, "batch_id": batch_id}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Worker同步 %s 净值失败：%s", code, exc)
+            results[code] = {"written": 0, "error": str(exc)}
+    return results
+
+
+def refresh_valuations(codes: list[str]) -> dict:
+    provider = AkShareValuationProvider()
+    today = date.today().isoformat()
+    results = {}
+    for code in codes:
+        try:
+            instrument = _instrument_for_code(code)
+            payload = provider.fetch_valuation(code)
+            batch_id = uuid.uuid4().hex
+            quality = "valid" if payload.get("available") else "partial"
+            repository.upsert_valuation(
+                instrument.instrument_id, today, payload,
+                provider=provider.name, batch_id=batch_id,
+                quality_status=quality,
+                quality_message=payload.get("note") if quality != "valid" else None)
+            results[code] = {"status": quality, "batch_id": batch_id}
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Worker同步 %s 估值失败：%s", code, exc)
+            results[code] = {"status": "failed", "error": str(exc)}
+    return results

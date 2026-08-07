@@ -25,7 +25,6 @@ import logging
 from datetime import date
 
 from monitor import config, database as db, daily_report, premium_monitor
-from monitor.fetch import get_realtime_snapshot
 from monitor.strategy.premium import evaluate_premium
 from monitor.strategy.drawdown import evaluate_drawdown
 from monitor.strategy import discipline as disc
@@ -34,6 +33,12 @@ from monitor.strategy.opportunity_score import evaluate_opportunity
 from monitor.strategy.premium_analysis import analyze_code
 
 logger = logging.getLogger(__name__)
+
+
+def get_realtime_snapshot(codes: list[str]) -> dict[str, dict]:
+    """兼容名称：实际只读Query Service，不再访问外部Provider。"""
+    from monitor.market_data import market_data_query
+    return market_data_query.get_latest_quotes(codes)
 
 # 各类信号的通知级别（只有 WARNING/CRITICAL 会实际推送）
 _NOTIFY_LEVEL = {
@@ -53,7 +58,8 @@ _NOTIFY_LEVEL = {
 
 
 def run_scan(codes: list[str] | None = None, record: bool = True,
-             notify: bool = True) -> dict:
+             notify: bool = True,
+             snapshots: dict[str, dict] | None = None) -> dict:
     """执行一次完整扫描，返回结构化结果（见模块文档）。"""
     # 关注列表/策略参数/定投计划现在都在 DB 里，即使 --no-record 也要先确保表存在，
     # 建表是幂等的 CREATE TABLE IF NOT EXISTS + 种子数据，不等于"写交易数据"。
@@ -67,10 +73,8 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
     all_codes = list(dict.fromkeys(watch_codes + held))
 
     logger.info("%s 开始扫描 %d 只关注 + %d 只持仓", today, len(watch_codes), len(held))
-    snapshots = get_realtime_snapshot(all_codes)
-    # Redis只保存可重建的最新快照。失败时静默退化，不影响后续 MySQL 持久化。
-    from monitor.market_data import market_data_query
-    market_data_query.cache_quotes(snapshots)
+    # 只读内部Query Service；外部Quote/IOPV由Worker在扫描前采集。
+    snapshots = snapshots if snapshots is not None else get_realtime_snapshot(all_codes)
     prices = {c: v["price"] for c, v in snapshots.items() if v.get("price") is not None}
 
     name_by_code = {e.code: e.name for e in db.all_etf_info()}
@@ -168,12 +172,6 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
         item["opportunity"] = composite
         if _should_record_asset_signal(composite):
             signals.append(_asset_signal(item, composite, record))
-
-    # 实时快照只包含 IOPV，不包含官方单位净值。定时扫描同时增量补取最近已公布
-    # 的单位净值，让溢价与净值图表持续更新；同步失败不影响本轮其他扫描结果。
-    if record:
-        from monitor.premium_backfill import sync_recent_unit_navs
-        sync_recent_unit_navs(watch_codes)
 
     # ── 定投计划 + 投资纪律 ──
     plan = dca_plan.build_plan(zone_by_code, name_by_code)

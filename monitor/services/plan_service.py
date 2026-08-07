@@ -175,7 +175,19 @@ def set_plan(body: PlanIn, user_id: int) -> dict:
                            body.boost_ratio, body.weekday, body.status,
                            body.start_date)
     snapshot_service.invalidate_dashboard(user_id)
-    return _with_plan_name(db.get_investment_plan(body.code))
+    result = _with_plan_name(db.get_investment_plan(body.code))
+    if body.status == "active":
+        try:
+            from monitor.market_data.sync_service import submit_code_daily_sync
+            job = submit_code_daily_sync(
+                body.code, trigger_type="user_added", priority=100,
+                requested_by_user_id=user_id)
+            result["market_data_sync"] = {
+                "job_id": job["id"], "status": job["status"]}
+        except Exception as exc:
+            result["market_data_sync"] = {
+                "status": "schedule_failed", "error": str(exc)}
+    return result
 
 
 @transactional

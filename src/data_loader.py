@@ -42,6 +42,18 @@ def get_data(symbol: str, start: str, end: str) -> pd.DataFrame:
     profile  = get_asset_profile(symbol)
     source   = profile.get("data_source", "yfinance")
 
+    # 新事实层只读：仅当成功同步任务明确覆盖整个请求区间时使用 MySQL。
+    # 未初始化或覆盖不足继续走旧 Loader，保证迁移期间回测和扫描不中断。
+    try:
+        from monitor.market_data import market_data_query
+        persisted = market_data_query.get_daily_bars_frame(
+            symbol, profile.get("market", "us"), start, end)
+        if persisted is not None:
+            print(f"[数据] 从 MySQL 市场事实层加载：{symbol}（{start} ~ {end}）")
+            return _validate(persisted, symbol)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[数据] 市场事实层暂不可用，使用兼容数据源：{exc}", file=sys.stderr)
+
     loader = _LOADERS.get(source)
     if loader is None:
         print(f"[警告] 未知数据源 '{source}'，降级使用 yfinance", file=sys.stderr)

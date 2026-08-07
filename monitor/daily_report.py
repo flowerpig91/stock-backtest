@@ -24,10 +24,13 @@ _ZONE_LABEL = {"high": "高位区域", "normal": "正常区域", "low": "低位�
 # ─────────────────────────── 估值 ──────────────────────────────────
 
 def valuation_fields(code: str) -> dict:
-    """复用 src/valuation.py，返回落库用的三个字段。"""
-    from src.valuation import get_valuation
+    """只读Worker已持久化的估值事实，不访问外部Provider。"""
+    from monitor.market_data import market_data_query
 
-    v = get_valuation(code)
+    v = market_data_query.get_latest_valuation(code)
+    if v is None:
+        return {"valuation_status": "unavailable", "valuation_source": "UNAVAILABLE",
+                "valuation_note": "尚无已持久化估值事实"}
     if not v.get("available"):
         return {"valuation_status": "unavailable", "valuation_source": "UNAVAILABLE",
                 "valuation_note": v.get("note", "")}

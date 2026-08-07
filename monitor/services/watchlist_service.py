@@ -20,7 +20,17 @@ def add_watchlist(user_id: int, data: dict) -> dict:
         data["code"], data["name"], data["market"], data["type"],
         data["index_name"], data["currency"], data["qdii"])
     snapshot_service.invalidate_dashboard(user_id)
-    return _enrich(db.get_watch_item(data["code"]))
+    result = _enrich(db.get_watch_item(data["code"]))
+    try:
+        from monitor.market_data.sync_service import submit_code_daily_sync
+        job = submit_code_daily_sync(
+            data["code"], trigger_type="user_added", priority=100,
+            requested_by_user_id=user_id)
+        result["market_data_sync"] = {
+            "job_id": job["id"], "status": job["status"]}
+    except Exception as exc:  # relationship creation must not fail with scheduling
+        result["market_data_sync"] = {"status": "schedule_failed", "error": str(exc)}
+    return result
 
 
 def initialize_watchlist_data(code: str, days: int) -> dict:
@@ -40,7 +50,11 @@ def initialize_watchlist_data(code: str, days: int) -> dict:
 
     try:
         from monitor.scan import run_scan
-        result = run_scan(codes=[code], record=True, notify=False)
+        from monitor.market_data.observation_worker import prepare_market_data_for_scan
+        prepared = prepare_market_data_for_scan([code])
+        result = run_scan(
+            codes=[code], record=True, notify=False,
+            snapshots=prepared["quotes"]["data"])
         scan_item = next(
             (row for row in result.get("items", []) if row.get("code") == code), None)
         steps["market_scan"] = {

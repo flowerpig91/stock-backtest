@@ -68,8 +68,11 @@ def link_trade_to_plan(trade_id: int, body: TradePlanLinkIn) -> dict:
 
 @router.post("/positions/{code}/sync")
 @transactional
-def sync_position(code: str, body: PositionSyncIn) -> dict:
-    return _validation(lambda: service.sync_position(code, body))
+def sync_position(
+    code: str, body: PositionSyncIn,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    return _validation(lambda: service.sync_position(code, body, user.id))
 
 
 @router.get("/positions/{code}/sync-logs")

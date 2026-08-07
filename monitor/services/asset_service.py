@@ -159,6 +159,17 @@ def create_trade(body: TradeIn, user_id: int) -> dict:
                                  source=body.source,
                                  source_reference=body.source_reference)
         snapshot_service.invalidate_dashboard(user_id)
+        if body.action == "buy":
+            try:
+                from monitor.market_data.sync_service import submit_code_daily_sync
+                job = submit_code_daily_sync(
+                    body.code, trigger_type="user_added", priority=100,
+                    requested_by_user_id=user_id)
+                result["market_data_sync"] = {
+                    "job_id": job["id"], "status": job["status"]}
+            except Exception as exc:
+                result["market_data_sync"] = {
+                    "status": "schedule_failed", "error": str(exc)}
         return result
     except ValueError as e:
         raise ValidationError(str(e)) from e
@@ -223,12 +234,25 @@ def link_trade_to_plan(trade_id: int, body: TradePlanLinkIn) -> dict:
 
 
 @transactional
-def sync_position(code: str, body: PositionSyncIn) -> dict:
+def sync_position(code: str, body: PositionSyncIn,
+                  user_id: int | None = None) -> dict:
     """快速同步持仓（模式B）。写 position_sync_logs 作为重算起点，
     不覆盖也不删除任何 trade_logs——两个真相源各自只增不改。"""
     try:
-        return ps.sync_position(code, body.shares, body.avg_cost,
-                                date=body.date, note=body.note)
+        result = ps.sync_position(code, body.shares, body.avg_cost,
+                                  date=body.date, note=body.note)
+        if body.shares > 0:
+            try:
+                from monitor.market_data.sync_service import submit_code_daily_sync
+                job = submit_code_daily_sync(
+                    code, trigger_type="user_added", priority=100,
+                    requested_by_user_id=user_id)
+                result["market_data_sync"] = {
+                    "job_id": job["id"], "status": job["status"]}
+            except Exception as exc:
+                result["market_data_sync"] = {
+                    "status": "schedule_failed", "error": str(exc)}
+        return result
     except ValueError as e:
         raise ValidationError(str(e)) from e
 

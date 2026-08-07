@@ -34,6 +34,14 @@ class MarketDataQueryService:
         value = self._cache_factory().get_json(self._quote_key(code))
         return value if isinstance(value, dict) else None
 
+    def get_latest_quotes(self, codes: list[str]) -> dict[str, dict]:
+        result = {}
+        for code in codes:
+            quote = self.get_latest_quote(code)
+            if quote is not None:
+                result[code] = quote
+        return result
+
     def get_price_on_or_before(self, code: str, as_of: str) -> float | None:
         """Use today's fresh cache when possible, otherwise read MySQL only."""
         if as_of >= date.today().isoformat():
@@ -41,6 +49,43 @@ class MarketDataQueryService:
             if quote and quote.get("price") is not None:
                 return float(quote["price"])
         return db.get_price_on_or_before(code, as_of)
+
+    def get_daily_bars_frame(self, symbol: str, market: str, start_date: str,
+                             end_date: str, adjustment=None):
+        """Read a confirmed-complete range from MySQL; never fetch externally."""
+        import pandas as pd
+        from monitor.market_data import repository
+        from monitor.market_data.domain import Adjustment
+        from monitor.market_data.sync_service import _exchange_for
+
+        adjustment = adjustment or Adjustment.FORWARD
+        instrument = repository.find_instrument(
+            market.upper(), _exchange_for(market, symbol), symbol)
+        if instrument is None or not repository.has_daily_bar_coverage(
+                instrument.instrument_id, start_date, end_date, adjustment):
+            return None
+        bars = repository.get_daily_bars(
+            instrument.instrument_id, start_date, end_date, adjustment)
+        if not bars:
+            return None
+        frame = pd.DataFrame([{
+            "Date": bar.trade_date, "Open": bar.open, "High": bar.high,
+            "Low": bar.low, "Close": bar.close, "Volume": bar.volume,
+        } for bar in bars]).set_index("Date")
+        frame.index = pd.to_datetime(frame.index)
+        return frame
+
+    def get_latest_valuation(self, code: str, as_of: str | None = None) -> dict | None:
+        from monitor.market_data import repository
+        from monitor.market_data.sync_service import _exchange_for, normalize_market
+        info = db.get_etf_info(code)
+        watch = db.get_watch_item(code)
+        market = normalize_market(
+            info.market if info else (watch.get("region") if watch else "CN"))
+        instrument = repository.find_instrument(
+            market, _exchange_for(market, code), code)
+        return repository.latest_valuation(instrument.instrument_id, as_of) \
+            if instrument else None
 
 
 market_data_query = MarketDataQueryService()

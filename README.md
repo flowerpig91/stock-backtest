@@ -53,7 +53,9 @@ uvicorn web.main:app --reload --host 127.0.0.1 --port 8000
 
 应用 lifespan 会调用 `db.init_db()`，通过 SQLAlchemy 幂等创建表、写入系统级策略默认值并初始化首个用户。启动过程不会写入默认 ETF、用户关注或投资计划，这些数据以 MySQL 中的用户数据为唯一来源。
 
-Redis 是可选加速层，不是行情事实来源。`REDIS_DB` 用于选择 Redis logical database，默认 `0`，并覆盖 `REDIS_URL` 中可能携带的 `/db`。扫描会把最新 ETF quote/IOPV 写入短 TTL 缓存；业务读取缓存未命中时只回源 MySQL，不直接访问外部行情 Provider。`CacheService`、`DistributedLock`、`JobQueue` 是独立接口，当前可由 Redis 实现，未配置或连接失败时分别降级为无缓存、进程内锁和进程内队列。多实例生产环境需要配置 Redis，不能依赖进程内降级实现提供跨进程互斥或可靠队列。
+Redis 是可选加速层，不是行情事实来源。`REDIS_DB` 用于选择 Redis logical database，默认 `0`，并覆盖 `REDIS_URL` 中可能携带的 `/db`。扫描会把最新 ETF quote/IOPV 写入短 TTL 缓存；业务读取缓存未命中时只回源 MySQL，不直接访问外部行情 Provider。`CacheService`、`DistributedLock`、`JobQueue` 是独立接口，当前可由 Redis 实现，未配置或连接失败时分别降级为无缓存、进程内锁和进程内队列。
+
+当前阶段3A只支持一个 Scheduler / Market Data Worker 实例：事实写入、批次完成和任务完成使用同一 MySQL 事务。Web 多进程部署时，除一个指定进程外均必须设置 `ETF_DISABLE_SCHEDULER=1`。`MARKET_DATA_RUNNING_TIMEOUT_SECONDS` 控制单 Worker 崩溃后的任务恢复超时，默认 1800 秒。多实例的原子领取、租约/心跳、全局限流、死信和 Outbox 作为阶段3B/3C TODO，完成前不得同时运行多个 Worker。
 
 ### 2.2 Web 前端
 
@@ -81,7 +83,26 @@ python monitor.py --overnight             # 更新隔夜外盘参考
 python monitor.py --review 2026-07        # 指定月份复盘
 python monitor.py --wealth --years 20     # 长期财富测算
 python monitor.py --schedule              # 常驻定时任务
+python monitor.py --sync-daily 513100 --market CN --adjustment forward
 ```
+
+`--sync-daily` 使用新的 Market Data Worker。首次按 `--sync-start` 回补，后续根据
+MySQL `market_daily_bar` 的最后有效交易日只抓增量；A股前复权默认优先 BaoStock、
+失败后切换 AkShare。`none`、`forward`、`backward` 必须显式选择且分别持久化。
+
+HTTP服务和 `--schedule` 模式每隔 `MARKET_DATA_WORKER_INTERVAL_SECONDS`（默认30秒）
+轮询 MySQL pending 任务。新增关注、启用计划、首次买入或同步非零持仓会自动创建
+高优先级初始化任务；收盘扫描后按关注、计划、持仓的标的并集提交日线增量任务。
+管理员可通过 `/api/v1/market-data/backfill` 创建回补，通过
+`/api/v1/market-data/jobs` 查询状态并重试失败任务。
+
+完整市场扫描采用“Observation Worker先采集、业务扫描后计算”：实时quote/IOPV
+只写短TTL缓存并直接传递给本轮扫描；NAV写入`fund_nav_fact`；估值写入
+`market_valuation_fact`。`monitor/scan.py`、Dashboard和资产计算不再调用外部行情API。
+Quote、NAV、估值与日线共用`market_data_sync_job`状态机。Quote按标的创建任务、
+按5分钟时间桶幂等，在Worker执行时合并成一次批量Provider请求；失败任务按
+`MARKET_DATA_RETRY_BASE_SECONDS`指数退避，达到`MARKET_DATA_MAX_ATTEMPTS`后
+转为最终失败。任务列表可按`data_type`筛选。
 
 独立回测入口：
 

@@ -81,9 +81,9 @@ def calculate(prices: dict[str, float]) -> dict:
 
 
 def live_prices(codes: list[str]) -> dict[str, float]:
-    """用实时快照取价（复用上一轮 fetch）。取不到的代码不在返回里。"""
-    from monitor.fetch import get_realtime_snapshot
-    snap = get_realtime_snapshot(codes)
+    """从Query Service读取Worker最近缓存；不访问外部行情源。"""
+    from monitor.market_data import market_data_query
+    snap = market_data_query.get_latest_quotes(codes)
     return {c: v["price"] for c, v in snap.items() if v.get("price") is not None}
 
 

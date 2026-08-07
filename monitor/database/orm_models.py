@@ -57,6 +57,169 @@ class EtfCatalogOrm(Base):
     updated_at: Mapped[str | None] = s(32, nullable=True)
 
 
+class InstrumentOrm(Base):
+    """跨市场公共标的主数据；业务事实统一引用不可变 instrument_id。"""
+    __tablename__ = "instrument"
+    __table_args__ = (
+        UniqueConstraint("market", "exchange", "symbol", name="uq_instrument_identity"),
+        Index("idx_instrument_symbol", "symbol", "market"),
+    )
+    instrument_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    market: Mapped[str] = s(8)
+    exchange: Mapped[str] = s(16)
+    symbol: Mapped[str] = s(32)
+    name: Mapped[str | None] = s(128, nullable=True)
+    instrument_type: Mapped[str] = s(32, default="etf")
+    currency: Mapped[str | None] = s(16, nullable=True)
+    timezone: Mapped[str] = s(64)
+    status: Mapped[str] = s(16, default="active")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class InstrumentProviderSymbolOrm(Base):
+    __tablename__ = "instrument_provider_symbol"
+    __table_args__ = (
+        UniqueConstraint("provider", "provider_symbol",
+                         name="uq_provider_symbol"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    provider: Mapped[str] = s(32)
+    provider_symbol: Mapped[str] = s(64)
+    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class MarketDailyBarOrm(Base):
+    __tablename__ = "market_daily_bar"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "trade_date", "adjustment",
+                         name="uq_market_daily_bar"),
+        Index("idx_market_daily_bar_date", "trade_date", "instrument_id"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    trade_date: Mapped[str] = s(10)
+    adjustment: Mapped[str] = s(16)
+    open: Mapped[float] = mapped_column(Double)
+    high: Mapped[float] = mapped_column(Double)
+    low: Mapped[float] = mapped_column(Double)
+    close: Mapped[float] = mapped_column(Double)
+    volume: Mapped[float] = mapped_column(Double)
+    provider: Mapped[str] = s(32)
+    provider_symbol: Mapped[str] = s(64)
+    provider_time: Mapped[str | None] = s(32, nullable=True)
+    fetched_at: Mapped[str] = s(32)
+    batch_id: Mapped[str] = s(64)
+    quality_status: Mapped[str] = s(16, default="valid")
+    quality_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    data_version: Mapped[str] = s(32, default="v1")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class FundNavFactOrm(Base):
+    __tablename__ = "fund_nav_fact"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "nav_date", name="uq_fund_nav_fact"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    nav_date: Mapped[str] = s(10)
+    unit_nav: Mapped[float] = mapped_column(Double)
+    provider: Mapped[str] = s(32)
+    fetched_at: Mapped[str] = s(32)
+    batch_id: Mapped[str] = s(64)
+    quality_status: Mapped[str] = s(16, default="valid")
+    quality_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class MarketValuationFactOrm(Base):
+    __tablename__ = "market_valuation_fact"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", "valuation_date", "provider",
+                         name="uq_market_valuation_fact"),
+        Index("idx_market_valuation_latest", "instrument_id", "valuation_date"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    valuation_date: Mapped[str] = s(10)
+    provider: Mapped[str] = s(32)
+    payload_json: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[str] = s(32)
+    batch_id: Mapped[str] = s(64)
+    quality_status: Mapped[str] = s(16, default="valid")
+    quality_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class MarketDataSyncJobOrm(Base):
+    __tablename__ = "market_data_sync_job"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_market_data_sync_job_key"),
+        Index("idx_market_data_sync_job_status", "status", "priority", "created_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    data_type: Mapped[str] = s(32)
+    adjustment: Mapped[str | None] = s(16, nullable=True)
+    start_date: Mapped[str | None] = s(10, nullable=True)
+    end_date: Mapped[str | None] = s(10, nullable=True)
+    trigger_type: Mapped[str] = s(32)
+    priority: Mapped[int] = mapped_column(Integer, default=50, server_default=text("50"))
+    status: Mapped[str] = s(16, default="pending")
+    idempotency_key: Mapped[str] = s(255)
+    requested_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    next_retry_at: Mapped[str | None] = s(32, nullable=True)
+    error_code: Mapped[str | None] = s(64, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[str] = s(32)
+    started_at: Mapped[str | None] = s(32, nullable=True)
+    finished_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class MarketDataFetchBatchOrm(Base):
+    __tablename__ = "market_data_fetch_batch"
+    batch_id: Mapped[str] = s(64, primary_key=True)
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    data_type: Mapped[str] = s(32)
+    provider: Mapped[str] = s(32)
+    provider_symbol: Mapped[str] = s(64)
+    requested_start: Mapped[str | None] = s(10, nullable=True)
+    requested_end: Mapped[str | None] = s(10, nullable=True)
+    status: Mapped[str] = s(16)
+    received_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    accepted_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    rejected_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[str] = s(32)
+    finished_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class MarketDataQualityIssueOrm(Base):
+    __tablename__ = "market_data_quality_issue"
+    __table_args__ = (Index("idx_market_quality_open", "status", "created_at"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    instrument_id: Mapped[int] = mapped_column(Integer)
+    data_type: Mapped[str] = s(32)
+    event_date: Mapped[str | None] = s(10, nullable=True)
+    provider: Mapped[str | None] = s(32, nullable=True)
+    batch_id: Mapped[str | None] = s(64, nullable=True)
+    issue_code: Mapped[str] = s(64)
+    severity: Mapped[str] = s(16)
+    detail: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = s(16, default="open")
+    created_at: Mapped[str] = s(32)
+    resolved_at: Mapped[str | None] = s(32, nullable=True)
+
+
 class UserPortfolioOrm(Base):
     __tablename__ = "user_portfolios"
     __table_args__ = (UniqueConstraint("user_id", "name", name="uq_user_portfolio_name"),)
@@ -493,7 +656,11 @@ class NotificationPreferenceOrm(Base):
 
 
 ORM_MODELS = [
-    EtfInfoOrm, BenchmarkCatalogOrm, EtfCatalogOrm, UserPortfolioOrm,
+    EtfInfoOrm, BenchmarkCatalogOrm, EtfCatalogOrm,
+    InstrumentOrm, InstrumentProviderSymbolOrm, MarketDailyBarOrm, FundNavFactOrm,
+    MarketValuationFactOrm,
+    MarketDataSyncJobOrm, MarketDataFetchBatchOrm, MarketDataQualityIssueOrm,
+    UserPortfolioOrm,
     PortfolioAllocationV2Orm, EtfOpportunitySnapshotOrm, UserDecisionSnapshotOrm,
     DashboardSnapshotOrm, TradeLogOrm, PositionSyncLogOrm, PortfolioOrm, AccountFundOrm,
     PortfolioSnapshotOrm, AssetAllocationOrm, CashPlanOrm, StrategyConfigOrm,
@@ -513,6 +680,14 @@ TABLE_COMMENTS = {
     "etf_info": "ETF基础信息",
     "benchmark_catalog": "公共指数基准目录",
     "etf_catalog": "公共ETF产品目录",
+    "instrument": "跨市场公共标的主数据",
+    "instrument_provider_symbol": "标的供应商代码映射",
+    "market_daily_bar": "标准化市场日线事实",
+    "fund_nav_fact": "标准化基金单位净值事实",
+    "market_valuation_fact": "公共标的估值事实",
+    "market_data_sync_job": "市场数据同步任务",
+    "market_data_fetch_batch": "外部行情采集批次审计",
+    "market_data_quality_issue": "市场数据质量问题",
     "user_portfolios": "用户目标投资组合",
     "portfolio_allocations": "用户组合目标配置",
     "etf_opportunity_snapshot": "ETF公共市场机会判断快照",
@@ -549,6 +724,49 @@ TABLE_COMMENTS = {
 
 COMMON_COLUMN_COMMENTS = {
     "id": "自增主键",
+    "instrument_id": "内部不可变标的ID",
+    "exchange": "交易所代码",
+    "symbol": "市场内证券代码",
+    "instrument_type": "标的类型",
+    "provider_symbol": "供应商使用的标的代码",
+    "metadata_json": "供应商代码映射附加信息JSON",
+    "trade_date": "交易日期，格式YYYY-MM-DD",
+    "adjustment": "复权口径：none、forward或backward",
+    "open": "开盘价",
+    "close": "收盘价",
+    "volume": "成交量",
+    "provider_time": "供应商返回的数据时间",
+    "fetched_at": "系统采集时间",
+    "batch_id": "采集批次ID",
+    "quality_status": "质量状态",
+    "quality_message": "质量校验说明",
+    "data_version": "标准化数据版本",
+    "nav_date": "基金净值日期",
+    "valuation_date": "估值业务日期",
+    "payload_json": "标准化估值结果JSON",
+    "data_type": "市场数据类型",
+    "trigger_type": "任务触发来源",
+    "priority": "任务优先级",
+    "idempotency_key": "任务幂等键",
+    "requested_by_user_id": "发起任务的用户ID，仅审计使用",
+    "attempt_count": "任务执行尝试次数",
+    "next_retry_at": "下次允许重试时间",
+    "error_code": "错误分类代码",
+    "error_message": "错误详情",
+    "started_at": "开始执行时间",
+    "finished_at": "完成时间",
+    "job_id": "关联同步任务ID",
+    "requested_start": "请求区间开始日期",
+    "requested_end": "请求区间结束日期",
+    "end_date": "业务区间结束日期",
+    "received_count": "供应商返回记录数",
+    "accepted_count": "质量校验通过记录数",
+    "rejected_count": "质量校验拒绝记录数",
+    "event_date": "质量问题对应业务日期",
+    "issue_code": "质量问题代码",
+    "severity": "问题严重程度",
+    "detail": "问题详情",
+    "resolved_at": "问题解决时间",
     "date": "业务日期，格式YYYY-MM-DD",
     "ts": "记录时间",
     "code": "ETF代码",

@@ -435,8 +435,12 @@ def trigger_scan(user_id: int, codes: list[str] | None = None, notify: bool = Fa
     """手动触发一次完整扫描。默认 notify=False——手动点按钮不该顺带发 TG 推送，
     那是定时任务的职责，不然调试时会把自己刷屏。"""
     from monitor.scan import run_scan
+    from monitor.market_data.observation_worker import prepare_market_data_for_scan
 
-    result = run_scan(codes=codes, record=True, notify=notify)
+    prepared = prepare_market_data_for_scan(codes)
+    result = run_scan(
+        codes=codes, record=True, notify=notify,
+        snapshots=prepared["quotes"]["data"])
     snapshot_service.invalidate_dashboard(user_id)
     return {"as_of": result["as_of"], "signal_count": len(result["signals"]),
             "signals": result["signals"]}
@@ -744,4 +748,3 @@ def _wealth_glance() -> dict:
         "ten_year": wp.future_value(current, monthly, rate, 10),
         "next_milestone": nxt, "disclaimer": wp.DISCLAIMER,
     }
-

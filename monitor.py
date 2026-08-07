@@ -46,6 +46,16 @@ def parse_args() -> argparse.Namespace:
                    help="只扫描指定 ETF 代码（默认扫描 watchlist 关注列表）")
     p.add_argument("--no-record", action="store_true",
                    help="不写入 MySQL（临时试跑用）")
+    p.add_argument("--sync-daily", metavar="SYMBOL",
+                   help="通过新市场数据Worker增量同步单个标的日线")
+    p.add_argument("--market", choices=("CN", "US", "HK"), default="CN",
+                   help="--sync-daily 的市场，默认CN")
+    p.add_argument("--sync-start", default="2015-01-01", metavar="YYYY-MM-DD",
+                   help="首次日线同步开始日期")
+    p.add_argument("--sync-end", metavar="YYYY-MM-DD",
+                   help="日线同步结束日期，默认今天")
+    p.add_argument("--adjustment", choices=("none", "forward", "backward"),
+                   default="forward", help="日线复权口径，默认forward")
     return p.parse_args()
 
 
@@ -54,6 +64,24 @@ def main() -> None:
     setup_logging()
     logging.getLogger(__name__).info("命令行任务启动")
     args = parse_args()
+
+    if args.sync_daily:
+        from datetime import date
+        from monitor import database as db
+        from monitor.market_data import Adjustment
+        from monitor.market_data.sync_service import (
+            run_daily_bar_job, submit_daily_bar_sync,
+        )
+        db.init_db()
+        job = submit_daily_bar_sync(
+            symbol=args.sync_daily, market=args.market,
+            start_date=date.fromisoformat(args.sync_start),
+            end_date=date.fromisoformat(args.sync_end) if args.sync_end else date.today(),
+            adjustment=Adjustment(args.adjustment), trigger_type="admin_backfill",
+            priority=30, enqueue=False,
+        )
+        print(run_daily_bar_job(int(job["id"])))
+        return
 
     if args.schedule:
         from monitor.scheduler import start_scheduler
@@ -85,8 +113,13 @@ def main() -> None:
 
     from monitor.scan import run_scan
     from monitor.summary import build_summary
+    from monitor.market_data.observation_worker import prepare_market_data_for_scan
 
-    result = run_scan(codes=args.codes, record=not args.no_record)
+    prepared = prepare_market_data_for_scan(
+        args.codes, persist=not args.no_record)
+    result = run_scan(
+        codes=args.codes, record=not args.no_record,
+        snapshots=prepared["quotes"]["data"])
     print("\n" + build_summary(result) + "\n")
 
 
