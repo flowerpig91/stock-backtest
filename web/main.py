@@ -154,7 +154,8 @@ for r in (dashboard, positions, allocation, watchlist, plans, budgets,
 @app.get("/api/health")
 def health() -> dict:
     """健康检查，不需要 token（供反代/监控探活用，不泄露任何数据）。"""
-    return {"status": "ok"}
+    from monitor.infrastructure import redis_health
+    return {"status": "ok", "redis": redis_health()}
 
 
 if FRONTEND_DIST.is_dir():

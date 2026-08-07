@@ -15,10 +15,7 @@ get_conn = _repository.get_conn
 def init_db():
     _repository.init_db()
 migrate = _repository.migrate
-seed_etf_info = _repository.seed_etf_info
 seed_strategy_config = _repository.seed_strategy_config
-seed_investment_plan = _repository.seed_investment_plan
-seed_watchlist = _repository.seed_watchlist
 
 from_types = (
     "get_etf_info", "all_etf_info", "upsert_etf_info",

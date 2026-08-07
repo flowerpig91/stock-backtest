@@ -8,10 +8,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, date as _date
 
-from monitor.config import (
-    STRATEGY_VERSION,
-    WATCHLIST,
-)
+from monitor.config import STRATEGY_VERSION
 from monitor.database.models import (
     EtfInfo, TradeLog, PositionSyncLog, Position, AccountFund, PortfolioSnapshot,
 )
@@ -26,14 +23,6 @@ def _today() -> str:
 
 
 # ─────────────────────────── 种子数据 ──────────────────────────────
-
-_ETF_SEED = {
-    "510300": ("A股",  "宽基",   "CSI300",     "CNY"),
-    "513100": ("QDII", "成长",   "NASDAQ100",  "USD"),
-    "513500": ("QDII", "宽基",   "SP500",      "USD"),
-    "513650": ("QDII", "宽基",   "SP500",      "USD"),
-    "513050": ("QDII", "互联网", "中国互联网50", "CNY"),
-}
 
 # 策略参数种子。策略层从这里读，改参数不改代码。
 _STRATEGY_SEED = {
@@ -64,25 +53,6 @@ _STRATEGY_SEED = {
 }
 
 
-def seed_etf_info() -> None:
-    """把关注列表 + 元信息写入 etf_info（存在则更新名称/类型）。"""
-    watch = {w["code"]: w for w in WATCHLIST}
-    with get_conn() as conn:
-        for code, (market, typ, index_name, currency) in _ETF_SEED.items():
-            w = watch.get(code, {})
-            name = w.get("name", code)
-            is_qdii = 1 if (w.get("qdii") or market == "QDII") else 0
-            conn.execute(
-                "INSERT INTO etf_info(code,name,market,type,index_name,currency,is_qdii)"
-                " VALUES(?,?,?,?,?,?,?)"
-                " ON CONFLICT(code) DO UPDATE SET name=excluded.name,"
-                " market=excluded.market, type=excluded.type,"
-                " index_name=excluded.index_name, currency=excluded.currency,"
-                " is_qdii=excluded.is_qdii",
-                (code, name, market, typ, index_name, currency, is_qdii),
-            )
-
-
 def seed_strategy_config() -> None:
     """写入默认策略参数（仅当不存在时插入，保留用户后续修改）。"""
     with get_conn() as conn:
@@ -107,32 +77,6 @@ def seed_premium_thresholds() -> None:
                 "INSERT OR IGNORE INTO qdii_premium_thresholds"
                 "(code,warning,high,extreme) VALUES(?,?,?,?)",
                 (code, *thresholds))
-
-
-def seed_investment_plan() -> None:
-    """为关注列表建默认定投计划（仅当不存在时插入）：每周一 1000 元，加码 1.5×，启用。
-
-    start_date 默认取建库当天：新建的计划从今天开始算纪律，不会把建库之前那些
-    "计划还不存在"的周次算进执行率的分母里。
-    """
-    today = _today()
-    with get_conn() as conn:
-        for w in WATCHLIST:
-            conn.execute(
-                "INSERT OR IGNORE INTO investment_plan"
-                "(code,frequency,normal_amount,boost_ratio,weekday,status,start_date)"
-                " VALUES(?,?,?,?,?,?,?)",
-                (w["code"], "weekly", 1000.0, 1.5, "mon", "active", today))
-
-
-def seed_watchlist() -> None:
-    """把 config.WATCHLIST 常量写入 watchlist 表（仅当不存在时插入）。
-    以后新增/停用关注标的走 add_watchlist_item()/remove_watchlist_item()，不改代码。"""
-    with get_conn() as conn:
-        for w in WATCHLIST:
-            conn.execute(
-                "INSERT OR IGNORE INTO watchlist(code,name,region,qdii) VALUES(?,?,?,?)",
-                (w["code"], w["name"], w["region"], 1 if w["qdii"] else 0))
 
 
 # ─────────────────────────── etf_info ──────────────────────────────
@@ -871,4 +815,3 @@ def all_system_config() -> dict[str, str]:
     with get_conn() as conn:
         rows = conn.execute("SELECT key,value FROM system_config").fetchall()
     return {r["key"]: r["value"] for r in rows}
-

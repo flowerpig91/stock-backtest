@@ -28,10 +28,7 @@ def migrate() -> None:
 def init_db() -> None:
     create_schema()
     _queries.get_conn = get_conn
-    _queries.seed_etf_info()
     _queries.seed_strategy_config()
-    _queries.seed_investment_plan()
-    _queries.seed_watchlist()
     _queries.seed_premium_thresholds()
     _queries.backfill_premium_statistics()
     from monitor.database.user_migration import migrate_initial_user

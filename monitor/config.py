@@ -1,10 +1,8 @@
 """
-监控系统配置：关注列表种子、阈值规则、定时时间、存储路径。
+监控系统配置：阈值规则、定时时间、数据库和通知参数。
 
-大部分"可调整项"已经迁移进数据库（关注列表→watchlist 表，策略阈值→
-strategy_config 表，非敏感设置→system_config 表），改配置不用碰代码、不用重启。
-本文件只保留：数据库还没建好之前的种子值、进程启动就要用到的路径/环境变量、
-以及和数据库存在循环依赖所以只能留在代码里的少量常量。
+关注列表、ETF 信息和投资计划完全由数据库维护。本文件只保留进程启动参数、
+规则默认值，以及和数据库存在循环依赖所以必须留在代码里的少量常量。
 """
 from __future__ import annotations
 
@@ -17,20 +15,6 @@ from config import ROOT_DIR, DEFAULT_START  # noqa: F401
 # 规则阈值发生实质性调整时手动递增。写入 daily_position_report/signal_history，
 # 保证历史结论能追溯"当时用的是哪套标准"，不被之后的规则变更倒灌污染。
 STRATEGY_VERSION = "v1.0"
-
-# ─────────────────────── 关注列表种子（Watchlist Seed）───────────────
-# 只在数据库第一次初始化时用来生成 watchlist 表的初始行（见 database.seed_watchlist）。
-# 建库之后，运行时一律读 database.watchlist_codes()/get_watch_item()，不再读这里——
-# 改关注列表走 Web 的关注列表页面（增删 watchlist 表），不改这个常量、不用重启进程。
-# region : "cn"=中国资产, "us"=美国资产
-# qdii   : True 表示跨境 QDII-ETF，会有场内溢价问题，需监控溢价率
-WATCHLIST: list[dict] = [
-    {"code": "510300", "name": "沪深300ETF", "region": "cn", "qdii": False},
-    {"code": "513100", "name": "纳指100ETF", "region": "us", "qdii": True},
-    {"code": "513650", "name": "标普500ETF", "region": "us", "qdii": True},
-    {"code": "513050", "name": "中概互联网ETF", "region": "cn", "qdii": True},
-]
-
 
 # ─────────────────────── QDII 溢价率规则 ────────────────────────────
 # premium = (场内价 - IOPV) / IOPV
@@ -85,6 +69,18 @@ DATABASE_URL_CONFIG = "mysql+pymysql://root:qwe123456@192.168.9.253:3307/stock?c
 DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip()
 if not DATABASE_URL.startswith("mysql"):
     raise RuntimeError("ETF Keep 运行时仅支持 MySQL，请配置 mysql+pymysql:// DATABASE_URL")
+
+# ─────────────────────── Redis（可选加速层）────────────────────────
+# 不配置时系统保持原有 MySQL-only 行为。Redis故障时缓存变成 miss，锁和队列
+# 降级为进程内实现，不影响 MySQL 事实读写。
+REDIS_URL = os.getenv("REDIS_URL", "redis://192.168.9.253:6379").strip()
+REDIS_DB = int(os.getenv("REDIS_DB", "5"))
+if REDIS_DB < 0:
+    raise RuntimeError("REDIS_DB 必须是大于等于 0 的整数")
+REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "etf-keep").strip() or "etf-keep"
+REDIS_QUOTE_TTL_SECONDS = int(os.getenv("REDIS_QUOTE_TTL_SECONDS", "900"))
+REDIS_CONNECT_TIMEOUT_SECONDS = float(os.getenv("REDIS_CONNECT_TIMEOUT_SECONDS", "1"))
+REDIS_SOCKET_TIMEOUT_SECONDS = float(os.getenv("REDIS_SOCKET_TIMEOUT_SECONDS", "1"))
 
 # ─────────────────────── 程序日志 ────────────────────────────────────
 LOG_DIR = ROOT_DIR / "logs"

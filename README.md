@@ -10,6 +10,7 @@ ETF Keep 是面向长期 ETF 投资的后端、Web 管理端与分析回测工�
 |---|---|
 | HTTP API | FastAPI、Pydantic |
 | 数据库 | MySQL、SQLAlchemy 2、PyMySQL |
+| 可选加速层 | Redis（最新行情缓存、分布式锁、任务队列能力） |
 | 定时任务 | APScheduler |
 | 行情数据 | AkShare、BaoStock、yfinance |
 | Web 前端 | Vue 3、TypeScript、Vite、Element Plus、ECharts |
@@ -35,6 +36,12 @@ export ETF_INITIAL_USERNAME='admin'
 export ETF_INITIAL_PASSWORD='change_me'
 export ETF_JWT_SECRET='change_me_to_a_long_random_value'
 
+# 可选；不配置时保持 MySQL-only 运行，Redis故障不会阻断主流程
+export REDIS_URL='redis://127.0.0.1:6379'
+export REDIS_DB='0'
+export REDIS_KEY_PREFIX='etf-keep'
+export REDIS_QUOTE_TTL_SECONDS='900'
+
 uvicorn web.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
@@ -44,7 +51,9 @@ uvicorn web.main:app --reload --host 127.0.0.1 --port 8000
 - 健康检查：`GET /api/health`
 - Web 页面：构建前端后访问后端根地址
 
-应用 lifespan 会调用 `db.init_db()`，通过 SQLAlchemy 幂等创建表、写入种子配置并初始化首个用户。
+应用 lifespan 会调用 `db.init_db()`，通过 SQLAlchemy 幂等创建表、写入系统级策略默认值并初始化首个用户。启动过程不会写入默认 ETF、用户关注或投资计划，这些数据以 MySQL 中的用户数据为唯一来源。
+
+Redis 是可选加速层，不是行情事实来源。`REDIS_DB` 用于选择 Redis logical database，默认 `0`，并覆盖 `REDIS_URL` 中可能携带的 `/db`。扫描会把最新 ETF quote/IOPV 写入短 TTL 缓存；业务读取缓存未命中时只回源 MySQL，不直接访问外部行情 Provider。`CacheService`、`DistributedLock`、`JobQueue` 是独立接口，当前可由 Redis 实现，未配置或连接失败时分别降级为无缓存、进程内锁和进程内队列。多实例生产环境需要配置 Redis，不能依赖进程内降级实现提供跨进程互斥或可靠队列。
 
 ### 2.2 Web 前端
 
@@ -115,7 +124,7 @@ stock-backtest/
 │   │   ├── orm_base.py          MySQL Engine、Session 和建表生命周期
 │   │   ├── orm_models.py        SQLAlchemy 表模型
 │   │   ├── orm_repository.py    仓储实现和事务边界
-│   │   ├── mysql_queries.py     MySQL 参数化查询与种子数据
+│   │   ├── mysql_queries.py     MySQL 参数化查询与系统级默认配置
 │   │   ├── sqlalchemy_compat.py 现有查询的 SQLAlchemy 连接适配
 │   │   └── user_migration.py    用户归属字段的幂等升级
 │   ├── portfolio/
@@ -375,6 +384,7 @@ trade_logs + account_funds + 最新价格
 - 数据库地址只从 `DATABASE_URL` 或 `monitor/config.py` 的 MySQL 默认配置读取。
 - `orm_base.get_engine()` 会拒绝非 MySQL URL。
 - 表结构以 `monitor/database/orm_models.py` 为准。
+- ETF、关注列表和投资计划均由数据库及对应 API 管理；不得在 `monitor/config.py` 中恢复静态关注列表，也不得在应用启动时补写用户业务数据。
 - 应用不备份 MySQL；生产使用 `mysqldump`、云快照或运维备份。
 - 不要把密码、Token 或生产连接串提交到仓库。
 - 修改表结构后需要验证旧数据兼容和应用启动的幂等性。

@@ -68,6 +68,9 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
 
     logger.info("%s 开始扫描 %d 只关注 + %d 只持仓", today, len(watch_codes), len(held))
     snapshots = get_realtime_snapshot(all_codes)
+    # Redis只保存可重建的最新快照。失败时静默退化，不影响后续 MySQL 持久化。
+    from monitor.market_data import market_data_query
+    market_data_query.cache_quotes(snapshots)
     prices = {c: v["price"] for c, v in snapshots.items() if v.get("price") is not None}
 
     name_by_code = {e.code: e.name for e in db.all_etf_info()}

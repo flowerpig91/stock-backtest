@@ -84,7 +84,8 @@ def _enrich(item: dict) -> dict:
     plan = db.get_investment_plan(code)
     reports = db.get_daily_reports(days=365, code=code)
     report = reports[0] if reports else None
-    price = db.get_price_on_or_before(code, today)
+    from monitor.market_data import market_data_query
+    price = market_data_query.get_price_on_or_before(code, today)
     ranges = db.get_range_metrics(code, range_type="52w", limit=1)
     metric = ranges[0] if ranges else None
     ranges_60d = db.get_range_metrics(code, range_type="60d", limit=1)
