@@ -1,9 +1,4 @@
-"""MySQL repository entry point backed by SQLAlchemy ORM schema metadata.
-
-Public signatures intentionally match the legacy SQLite repository.  A small
-SQLAlchemy compatibility adapter is used for existing queries so business
-services can switch databases without a flag day rewrite.
-"""
+"""MySQL repository entry point backed by SQLAlchemy ORM schema metadata."""
 from __future__ import annotations
 
 import logging
@@ -11,7 +6,7 @@ from datetime import date as _date, datetime
 
 from sqlalchemy import select
 
-from monitor.database import sqlite as _legacy
+from monitor.database import mysql_queries as _queries
 from monitor.database.models import PortfolioSnapshot, Position, TradeLog
 from monitor.database.orm_base import create_schema, session_scope
 from monitor.database.orm_models import (
@@ -32,16 +27,13 @@ def migrate() -> None:
 
 def init_db() -> None:
     create_schema()
-    # The seed functions are idempotent.  They resolve get_conn at runtime,
-    # therefore temporarily routing the legacy module through SQLAlchemy keeps
-    # one public data API during the migration period.
-    _legacy.get_conn = get_conn
-    _legacy.seed_etf_info()
-    _legacy.seed_strategy_config()
-    _legacy.seed_investment_plan()
-    _legacy.seed_watchlist()
-    _legacy.seed_premium_thresholds()
-    _legacy.backfill_premium_statistics()
+    _queries.get_conn = get_conn
+    _queries.seed_etf_info()
+    _queries.seed_strategy_config()
+    _queries.seed_investment_plan()
+    _queries.seed_watchlist()
+    _queries.seed_premium_thresholds()
+    _queries.backfill_premium_statistics()
     from monitor.database.user_migration import migrate_initial_user
     migrate_initial_user()
 
@@ -51,13 +43,13 @@ def backup_db(backup_dir=None):
     return None
 
 
-# Existing functions are database-neutral after get_conn is routed through the
-# SQLAlchemy adapter.  Export them under the established repository contract.
-_legacy.get_conn = get_conn
-for _name in dir(_legacy):
+# Query functions are database-neutral after get_conn is routed through the
+# SQLAlchemy adapter. Export them under the established repository contract.
+_queries.get_conn = get_conn
+for _name in dir(_queries):
     if _name.startswith("_") or _name in {"get_conn", "init_db", "migrate", "backup_db"}:
         continue
-    _value = getattr(_legacy, _name)
+    _value = getattr(_queries, _name)
     if callable(_value):
         globals()[_name] = _value
 
@@ -98,8 +90,7 @@ def get_trades(code: str | None = None, since: str | None = None) -> list[TradeL
 def get_price_on_or_before(code: str, date: str) -> float | None:
     """Return the newest stored price, preferring the daily report on a tie.
 
-    Implemented with ORM queries because MySQL requires aliases for derived
-    UNION tables while the legacy SQLite query did not.
+    使用 ORM 查询，确保 MySQL 上的排序和空值行为明确。
     """
     with session_scope() as session:
         history = session.scalar(

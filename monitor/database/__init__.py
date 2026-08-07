@@ -2,7 +2,7 @@
 数据中心对外接口。
 
 上层统一 `from monitor import database as db` 后调用这里再导出的函数，
-不直接 import monitor.database.sqlite，也不手写 SQL。
+不直接访问具体连接实现，也不在业务层手写数据库连接代码。
 """
 from monitor.database import orm_repository as _repository
 

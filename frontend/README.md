@@ -16,15 +16,8 @@ npm run dev          # 前端 5173，/api 自动代理到后端 127.0.0.1:8000
 cd .. && uvicorn web.main:app --reload --port 8000
 ```
 
-本地配置 `monitor/config.py` 中默认关闭 WAL，方便同时用 Navicat 打开 SQLite
-数据库：
-
-```python
-SQLITE_WAL_ENABLED = False
-```
-
-线上环境建议改为 `True`。修改后需重启后端进程，且不要同时运行另一个仍启用 WAL
-的后端进程。
+后端只使用 MySQL。开发前请设置 `DATABASE_URL`，并确认 MySQL 已启动；前端不直接
+连接数据库，所有数据均通过 `/api` 接口访问。
 
 ## 构建
 

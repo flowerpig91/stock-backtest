@@ -1,6 +1,6 @@
 # 部署说明
 
-配套文档：[功能说明](etf_functional_spec.md)、[架构设计](etf_architecture_design.md)、[数据表结构](database_schema.md)。
+接口文档：[iOS 后端 API](ios_backend_api.md)。项目结构、调用关系和开发约定见根目录 `README.md`。
 
 系统是**单进程**：一个 uvicorn 同时提供 Web 页面、API，以及进程内的 APScheduler
 定时扫描（交易日 10:00 / 14:30 完整扫描，23:30 隔夜外盘参考）。一个 systemd unit 管全部，
@@ -45,9 +45,8 @@ TELEGRAM_CHAT_ID_CONFIG = "123456789"
 环境变量仍可使用且优先级更高。若项目会提交到公开仓库，请保持配置文件中的密钥
 为空并使用环境变量，避免泄露。
 
-系统运行时只支持 MySQL，并使用 SQLAlchemy ORM 管理表结构。首次从旧版本升级时，
-SQLite 到 MySQL 的完整迁移步骤和校验方式见
-[MySQL 迁移说明](mysql_migration.md)。
+系统只支持 MySQL，并使用 SQLAlchemy ORM 管理表结构。启动前必须准备 MySQL
+数据库并配置 `DATABASE_URL`。
 
 | 变量 | 必需性 | 说明 |
 |---|---|---|
@@ -127,7 +126,7 @@ sudo journalctl -u etf-keep -f
 
 2. **确认访问令牌已设**（绑 0.0.0.0 时）：启动日志里不应出现 `[安全] ⚠️` 警告。
 
-3. **确认数据库可写**：检查 `DATABASE_URL` 可连接且迁移报告为 `ok: true`。
+3. **确认数据库可写**：检查 `DATABASE_URL` 指向 MySQL 且账号具备建表、读写权限。
    程序启动时会幂等创建 ORM 表。
 
 4. **收敛访问面**：即使有令牌，也建议用防火墙只放行自己的 IP，或走

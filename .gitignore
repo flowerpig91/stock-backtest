@@ -2,6 +2,9 @@ reports/*
 data/*
 monitor_data/*
 logs/*
+*.db
+*.sqlite
+*.sqlite3
 .run/
 __pycache__/
 *.pyc

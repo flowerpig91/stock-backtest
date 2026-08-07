@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from monitor.strategy.allocation import evaluate_allocation
 from monitor.strategy.portfolio_advice import generate_advice
@@ -107,7 +108,17 @@ class CashAllocationTests(unittest.TestCase):
         self.assertEqual(result["action"], "rebalance_needed")
 
     def test_api_exposes_explicit_portfolio_and_etf_ratios(self):
-        response = get_allocation()
+        with patch("web.routers.allocation.db.get_positions", return_value=[]), \
+                patch("web.routers.allocation.db.all_etf_info", return_value=[]), \
+                patch("web.routers.allocation.db.get_daily_reports", return_value=[]), \
+                patch("web.routers.allocation.db.all_asset_allocation", return_value=[]), \
+                patch("web.routers.allocation.db.get_strategy_params",
+                      return_value={"cash_target_weight": 20}), \
+                patch("monitor.portfolio.asset_calculator.calculate", return_value={
+                    "cash": 80_000, "stock_value": 20_000, "total_asset": 100_000,
+                    "positions": [],
+                }):
+            response = get_allocation()
         summary = response["portfolio_summary"]
         self.assertEqual(
             round(summary["cash_ratio"] + summary["equity_ratio"], 6), 1.0)

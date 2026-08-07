@@ -1,9 +1,4 @@
-"""Small DB-API shaped adapter for legacy repository queries.
-
-New schema ownership is SQLAlchemy ORM.  This adapter keeps the existing
-repository/service API operational during the staged MySQL migration, while
-queries are incrementally moved to ORM expressions.
-"""
+"""为现有参数化查询提供 DB-API 形状的 MySQL SQLAlchemy 适配器。"""
 from __future__ import annotations
 
 import re
@@ -16,7 +11,7 @@ from monitor.database.orm_base import get_engine
 
 
 class RowAdapter(Mapping):
-    """Expose a SQLAlchemy Row with both sqlite3.Row access styles.
+    """Expose a SQLAlchemy Row with positional and mapping access styles.
 
     Legacy code uses a mix of ``row[0]``, ``row["column"]`` and ``dict(row)``.
     SQLAlchemy's ``RowMapping`` supports the latter two but not positional
@@ -77,7 +72,7 @@ def _mysql_upsert(sql: str) -> str:
 
 def _translate_sql(sql: str, dialect: str) -> str:
     if dialect != "mysql":
-        return sql
+        raise RuntimeError("ETF Keep 查询适配器仅支持 MySQL")
     translated = re.sub(
         r"\bINSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT IGNORE INTO",
         sql, flags=re.IGNORECASE,

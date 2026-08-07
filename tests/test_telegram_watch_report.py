@@ -101,11 +101,12 @@ class TelegramWatchReportTests(unittest.TestCase):
     def test_all_watch_items_are_sent_one_message_each(
         self, send, _slot, _filter, mark, _build, _format,
     ):
-        _push({
-            "items": [{"code": "510300"}, {"code": "513050"}, {"code": "513650"}],
-            "dca_plan": [],
-            "cash_plan": {"available_cash": 10000},
-        })
+        with patch("monitor.scan.db.get_investment_plans", return_value=[]):
+            _push({
+                "items": [{"code": "510300"}, {"code": "513050"}, {"code": "513650"}],
+                "dca_plan": [],
+                "cash_plan": {"available_cash": 10000},
+            })
         self.assertEqual(send.call_count, 3)
         self.assertEqual(mark.call_count, 3)
 

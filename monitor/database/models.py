@@ -1,11 +1,11 @@
 """
 数据模型（dataclasses）
 
-只是把 SQLite 行映射成带类型的对象，方便读写与 IDE 补全，不引入 ORM。
-每个 dataclass 对应一张表的一行；from_row() 从 sqlite3.Row / tuple 构造。
+把数据库行映射成带类型的对象，方便读写与 IDE 补全，不引入 ORM。
+每个 dataclass 对应一张表的一行；from_row() 从映射行 / tuple 构造。
 
 不是每张表都有 dataclass——策略参数/定投计划/关注列表这类简单键值配置直接用 dict
-（sqlite.py 里的函数直接返回 dict），只有资产/交易相关的核心实体才建 dataclass。
+（部分查询函数直接返回 dict），只有资产/交易相关的核心实体才建 dataclass。
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ class TradeLog:
     source_reference: str | None = None
     id: int | None = None
     # 兼容初始化用户迁移后通过 SELECT * 读取的所属用户列。
-    # 旧版 SQLite 写入仍由数据库默认值维护，避免改变现有调用方。
+    # 默认值由数据库与服务层共同维护，避免改变现有调用方。
     user_id: int | None = None
 
 

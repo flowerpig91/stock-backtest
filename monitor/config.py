@@ -9,7 +9,6 @@ strategy_config 表，非敏感设置→system_config 表），改配置不用�
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 # 复用项目根配置（数据区间、目录）
 from config import ROOT_DIR, DEFAULT_START  # noqa: F401
@@ -78,10 +77,6 @@ TIMEZONE = "Asia/Shanghai"
 
 # 财富里程碑默认目标金额（长期财富规划模块，V1.5）。不建表配置，query 参数可覆盖。
 WEALTH_MILESTONES = [500_000, 1_000_000, 3_000_000, 5_000_000]
-
-# ─────────────────────── 存储 ───────────────────────────────────────
-MONITOR_DIR = ROOT_DIR / "monitor_data"
-MONITOR_DIR.mkdir(exist_ok=True)
 
 # ETF Keep 运行时只支持 MySQL。建议通过 DATABASE_URL 环境变量覆盖，避免把
 # 数据库密码提交进仓库：

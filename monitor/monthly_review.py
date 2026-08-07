@@ -285,7 +285,7 @@ def _legacy_investment_capacity(status: dict) -> dict:
 
 
 def _number(value) -> float:
-    """兼容早期 SQLite 中以带千分位字符串保存的金额。"""
+    """兼容导入或外部接口中带千分位的金额字符串。"""
     if value in (None, ""):
         return 0.0
     if isinstance(value, str):

@@ -45,7 +45,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--codes", nargs="+", metavar="CODE",
                    help="只扫描指定 ETF 代码（默认扫描 watchlist 关注列表）")
     p.add_argument("--no-record", action="store_true",
-                   help="不写入 SQLite（临时试跑用）")
+                   help="不写入 MySQL（临时试跑用）")
     return p.parse_args()
 
 

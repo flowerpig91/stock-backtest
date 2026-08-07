@@ -1,4 +1,4 @@
-"""ETF Keep ORM schema. Field names intentionally match the legacy SQLite DB."""
+"""ETF Keep MySQL ORM schema."""
 from __future__ import annotations
 
 from sqlalchemy import Double, Index, Integer, String, Text, UniqueConstraint, text

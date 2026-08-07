@@ -1,344 +1,427 @@
-# ETF 长期配置分析助手
+# ETF Keep / stock-backtest
 
-面向**长期 ETF 投资者**（定投、资产配置、长期持有）的分析工具，**不面向短线交易者**。
+ETF Keep 是面向长期 ETF 投资的后端、Web 管理端与分析回测工具。系统围绕关注标的、投资计划、计划执行、交易、持仓、现金、市场观察和复盘形成闭环。
 
-用一套 5 维框架回答长期投资者真正关心的问题：现在**贵还是便宜**？要承受多大**回撤**？如果**定投**会怎样？现在**适合怎么投**？
+本文档是开发与维护入口。接口的精确字段以运行时 OpenAPI `/docs` 为准，部署参数见 [docs/deployment.md](docs/deployment.md)，iOS 对接说明见 [docs/ios_backend_api.md](docs/ios_backend_api.md)。
 
-> 不预测明天涨跌，不生成短线信号。核心是估值、持有体验（回撤）、定投纪律与长期配置价值。
+## 1. 技术栈
 
----
+| 层次 | 技术 |
+|---|---|
+| HTTP API | FastAPI、Pydantic |
+| 数据库 | MySQL、SQLAlchemy 2、PyMySQL |
+| 定时任务 | APScheduler |
+| 行情数据 | AkShare、BaoStock、yfinance |
+| Web 前端 | Vue 3、TypeScript、Vite、Element Plus、ECharts |
+| 通知 | Telegram Bot API |
+| 测试 | Python `unittest` |
 
-## 5 维分析框架
+数据库只支持 MySQL。项目不包含 SQLite、本地 `.db` 文件或数据库自动降级逻辑。
 
-| 维度 | 回答的问题 | 数据 |
-|------|-----------|------|
-| **① 估值状态**（最重要） | 现在贵还是便宜？ | PE / PB / 股债收益差 的 10 年历史百分位 |
-| ② 市场情绪 | 短期是否过热？ | RSI / 20 日动量 / 波动率 |
-| ③ 趋势状态 | 价格结构强弱？ | 均线结构（**趋势 ≠ 估值**） |
-| ④ 长期基本面逻辑 | 长期逻辑是否成立？ | 知识库主题/驱动力 + 量化健康度 |
-| ⑤ 历史风险 | 要承受多大痛苦？ | 最大回撤 / 恢复时间 / 压力测试 |
+## 2. 快速启动
 
-五个维度折算成 **0~100 综合评分**，映射到投资状态（极佳配置区域 / 适合长期投入 / 正常持有 / 谨慎增加仓位 / 高风险区域），再按投资者类型（**定投者 / 已有仓位者 / 空仓者**）给出**非绝对化**的建议。
+### 2.1 后端
 
----
-
-## 安装
-
-**前提：** Python 3.10+
+要求 Python 3.10+ 和 MySQL 8.x。
 
 ```bash
 cd stock-backtest
-python -m venv .venv
-source .venv/bin/activate     # macOS / Linux
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+
+export DATABASE_URL='mysql+pymysql://user:password@127.0.0.1:3306/stock?charset=utf8mb4'
+export ETF_INITIAL_USERNAME='admin'
+export ETF_INITIAL_PASSWORD='change_me'
+export ETF_JWT_SECRET='change_me_to_a_long_random_value'
+
+uvicorn web.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
----
+启动后：
 
-## 快速运行
+- API 文档：`http://127.0.0.1:8000/docs`
+- 健康检查：`GET /api/health`
+- Web 页面：构建前端后访问后端根地址
+
+应用 lifespan 会调用 `db.init_db()`，通过 SQLAlchemy 幂等创建表、写入种子配置并初始化首个用户。
+
+### 2.2 Web 前端
 
 ```bash
-# 单标的 5 维分析（默认每月 5000 定投回测）
+cd frontend
+npm install
+npm run dev
+```
+
+开发服务器默认把 `/api` 代理到 `127.0.0.1:8000`。生产构建：
+
+```bash
+npm run build
+```
+
+`web/main.py` 会挂载 `frontend/dist`，不需要单独运行前端服务。
+
+### 2.3 命令行任务
+
+```bash
+python monitor.py                         # 扫描关注标的并输出摘要
+python monitor.py --no-record             # 扫描但不写 MySQL
+python monitor.py --codes 510300 513050   # 只扫描指定标的
+python monitor.py --overnight             # 更新隔夜外盘参考
+python monitor.py --review 2026-07        # 指定月份复盘
+python monitor.py --wealth --years 20     # 长期财富测算
+python monitor.py --schedule              # 常驻定时任务
+```
+
+独立回测入口：
+
+```bash
 python main.py --ticker 510300
-
-# 指定定投参数
-python main.py --ticker 510300 --dca-monthly 5000 --dca-start 2016-01-01
-
-# 每周定投
-python main.py --ticker 510300 --dca-weekly 1000
-
-# 跳过定投回测
-python main.py --ticker QQQ --no-dca
-
-# 额外运行择时策略（均线）回测——仅作辅助参考
-python main.py --ticker QQQ --sma-backtest
-
-# 横向对比多个标的（ETF 配置助手雏形）
-python main.py --compare 510300 513650 513100 513050
+python main.py --compare 510300 513050 513100
+python main.py --ticker 510300 --dca-weekly 1500
 ```
 
-### 主要参数
+## 3. 项目结构
 
-| 参数 | 说明 | 默认值 |
-|------|------|--------|
-| `--ticker` | 标的代码（单标的分析） | — |
-| `--compare` | 横向对比多个标的 | — |
-| `--start` / `--end` | 数据区间 | `2015-01-01` / 今天 |
-| `--dca-monthly` | 每月定投金额 | `5000` |
-| `--dca-weekly` | 每周定投金额（与 monthly 二选一） | — |
-| `--dca-start` | 定投起始日期 | 数据起点 |
-| `--no-dca` | 跳过定投回测 | 否 |
-| `--stress-capital` | 压力测试示例本金 | `1000000` |
-| `--sma-backtest` | 额外运行均线择时回测 | 否 |
-| `--no-plot` | 跳过 HTML 图表 | 否 |
-
----
-
-## 输出
-
-1. **终端报告** — 综合结论 + 5 维分析 + 压力测试 + 定投回测 + 分层建议
-2. **`reports/{TICKER}_report.md`** — 完整 Markdown 报告
-3. **`reports/{TICKER}_backtest.html`** — 择时回测 K 线图（仅 `--sma-backtest` 时生成）
-
----
-
-## 估值数据说明（重要）
-
-估值是最重要的维度，但也最依赖数据源。当前实现（akshare · 乐咕乐股 legulegu）：
-
-| 覆盖 | 标的 | 估值内容 |
-|------|------|---------|
-| ✅ 完整 | 510300 / 000300（沪深300） | PE + PB + 股债收益差 |
-| ✅ PE/PB | 中证500 / 上证50 / 创业板指 / 科创50 | PE + PB |
-| ⛔ 降级 | 513050 中概 / 513100 纳指 / 513650 标普 等海外/QDII | 无历史 PE 分位数据源，走**预留接口**并说明 |
-
-**降级不是报错**：当估值不可用时，报告会明确标注"数据不可用"，且综合评分会自动把估值权重（0.30）按比例分摊到其余 4 个维度，不会用占位值污染结论。
-
-> 为什么不给海外指数硬凑估值？美股/港股/海外指数的 10 年 PE 历史百分位缺少免费稳定数据源，盲取"当前 PE"而无历史分位会给出误导性的贵/便宜结论。宁可留空并说明。
-
-新增 A股原生指数估值：在 `src/valuation.py` 的 `LEGULEGU_INDEX` 加一行 `{ticker: "指数名"}` 即可。
-
----
-
-## 项目结构
-
-```
+```text
 stock-backtest/
-├── main.py                  # 命令行入口（单标的 / --compare）
-├── config.py                # 全局配置
+├── web/
+│   ├── main.py                  FastAPI 创建、生命周期、中间件、路由注册、SPA 挂载
+│   ├── deps.py                  Token 和当前用户依赖
+│   ├── schemas.py               HTTP 请求/响应模型
+│   └── routers/
+│       ├── auth.py              登录、刷新、退出和修改密码
+│       ├── dashboard.py         首页聚合、市场温度、今日行动
+│       ├── plans.py             计划总览、计划管理和执行实例
+│       ├── positions.py         持仓、交易、资金流水、资产分析
+│       ├── allocation.py        目标资产配置
+│       ├── architecture.py      ETF Catalog、Portfolio、观察快照、用户状态
+│       ├── watchlist.py         关注标的
+│       ├── strategy.py          策略参数和现金计划
+│       ├── premium.py           QDII 溢价历史
+│       ├── signals.py           信号、日报和多周期位置
+│       ├── budgets.py           月度投资预算
+│       ├── review.py            月度复盘
+│       ├── discipline.py        投资纪律
+│       ├── wealth.py            财富规划
+│       ├── wealth_archive.py    资产归档
+│       └── ios.py               iOS 用户、设备和通知偏好
+├── monitor/
+│   ├── config.py                监控规则、任务时间、MySQL 与通知配置
+│   ├── database/
+│   │   ├── __init__.py          业务层唯一仓储入口
+│   │   ├── models.py            Trade、Position、Snapshot 等领域数据对象
+│   │   ├── orm_base.py          MySQL Engine、Session 和建表生命周期
+│   │   ├── orm_models.py        SQLAlchemy 表模型
+│   │   ├── orm_repository.py    仓储实现和事务边界
+│   │   ├── mysql_queries.py     MySQL 参数化查询与种子数据
+│   │   ├── sqlalchemy_compat.py 现有查询的 SQLAlchemy 连接适配
+│   │   └── user_migration.py    用户归属字段的幂等升级
+│   ├── portfolio/
+│   │   ├── position_service.py  交易记录重放、持仓和成本更新
+│   │   └── asset_calculator.py  总资产、市值、盈亏和快照计算
+│   ├── strategy/
+│   │   ├── drawdown.py          回撤区间
+│   │   ├── premium.py           QDII 溢价规则
+│   │   ├── allocation.py        目标配置偏离
+│   │   ├── cash_defense.py      现金安全状态
+│   │   ├── discipline.py        执行纪律
+│   │   ├── dca_plan.py          定投金额规则
+│   │   └── opportunity_score.py 观察等级
+│   ├── notification/            通知服务和 Telegram 适配
+│   ├── plan_execution_service.py 计划实例生成、完成和状态同步
+│   ├── snapshot_service.py      机会、用户决策和 Dashboard 快照
+│   ├── architecture_service.py  Portfolio、Catalog、Onboarding 等应用服务
+│   ├── funding_capacity.py      月投入能力和现金覆盖周期
+│   ├── monthly_review.py        月度复盘
+│   ├── scan.py                  一次完整市场扫描的编排
+│   ├── scheduler.py             定时任务定义
+│   └── summary.py               扫描摘要
 ├── src/
-│   ├── pipeline.py          # ★ 分析流水线：analyze_asset() 统一入口（单一事实来源）
-│   ├── asset_profiles.py    # 资产画像（类型阈值 + 个股覆盖）
-│   ├── data_loader.py       # 数据加载（yfinance / akshare）
-│   ├── market_analysis.py   # 情绪 + 趋势（含 0~100 子分）
-│   ├── valuation.py         # ★ 估值：PE/PB/股债收益差 + 优雅降级
-│   ├── drawdown.py          # ★ 历史回撤 + 压力测试
-│   ├── dca_backtest.py      # ★ 定投回测（长期投资者核心）
-│   ├── long_term_logic.py   # 长期逻辑知识库 + 量化健康检查
-│   ├── scoring.py           # ★ 5 维综合评分（0~100）
-│   ├── position_advisor.py  # ★ 按投资者类型的分层建议（非绝对化）
-│   ├── report.py            # 报告生成（终端 + Markdown）
-│   ├── compare.py           # ★ 横向对比（配置助手雏形）
-│   ├── indicators.py        # 技术指标
-│   ├── backtest_runner.py   # 择时回测执行（辅助）
-│   └── strategies/
-│       └── sma_cross.py     # SMA20/60 均线策略（辅助）
-├── data/                    # 行情 + 估值缓存
-└── reports/                 # 报告输出
+│   ├── pipeline.py              单标的分析主流程
+│   ├── data_loader.py           历史行情加载和缓存
+│   ├── valuation.py             估值分析
+│   ├── drawdown.py              历史回撤
+│   ├── dca_backtest.py          定投回测
+│   ├── scoring.py               综合评分
+│   ├── report.py                报告输出
+│   └── strategies/              独立回测策略
+├── frontend/                    Vue 3 Web 管理端
+├── tests/                       单元测试和架构契约测试
+├── docs/                        API 与部署文档
+├── data/                        行情和估值缓存，不是业务数据库
+├── reports/                     分析报告输出
+├── web/main.py                  HTTP 服务入口
+├── monitor.py                   扫描、复盘、调度命令行入口
+├── main.py                      分析与回测命令行入口
+└── requirements.txt
 ```
 
-`analyze_asset()` 是全系统的**单一事实来源**：报告与横向对比都消费同一份结构化结果，为把工具演进成完整的「ETF 资产配置助手」打好底座。
+## 4. 分层职责与调用关系
 
----
+### 4.1 HTTP 请求
 
-## 相比旧版的改动
+```text
+iOS / Web
+  -> web.main 中间件
+       生成 X-Request-ID
+       统一 HTTP / 参数校验错误
+  -> web.deps
+       校验 Bearer Token
+       注入当前用户
+  -> web.routers
+       校验输入
+       调用 Service / Repository
+       组装响应
+  -> monitor.*_service / monitor.portfolio / monitor.strategy
+       业务编排和规则计算
+  -> monitor.database
+       统一数据访问
+  -> MySQL
+```
 
-本版是一次面向长期投资者的重构，核心变化：
+路由层不得创建数据库连接，也不得复制机会、现金或计划计算规则。
 
-1. **估值成为第一维度** —— 不再把"站上年线"当作"长期低风险"（那是趋势，不是估值）。
-2. **新增历史回撤与压力测试** —— 让投资者先理解要承受的痛苦，而不是只看收益。
-3. **新增定投回测** —— 优先级高于择时策略；择时（均线）退居 `--sma-backtest` 辅助项。
-4. **波动率评价修正** —— 宽基 ETF：<20% 低波动 / 20~30% 正常 / >30% 高波动，避免过度制造风险。
-5. **100 分综合评分 + 投资状态分档**。
-6. **建议按投资者类型分层、去绝对化** —— 强调"不因短期指标改变长期计划"。
-7. **横向对比脚手架** —— 面向"资产配置助手"而非"短线分析工具"。
+### 4.2 数据访问
 
----
+```text
+业务服务
+  -> monitor.database.__init__       稳定公开 API
+  -> orm_repository                  ORM 查询、事务
+  -> mysql_queries                   参数化查询
+  -> sqlalchemy_compat               绑定参数和 MySQL 方言转换
+  -> orm_base                        Engine / Session
+  -> orm_models                      表结构
+  -> MySQL
+```
 
-## 常见问题
+新增数据库能力时：
 
-**Q: 估值显示"数据不可用"？**
-A: 该标的（美股/港股/海外 QDII）暂无免费稳定的历史 PE 分位数据源，属预期内的优雅降级，不影响其余维度与综合评分。
+1. 先在 `orm_models.py` 定义或调整表模型。
+2. 优先在 `orm_repository.py` 使用 SQLAlchemy ORM 实现。
+3. 只有需要复用现有参数化查询时才修改 `mysql_queries.py`。
+4. 在 `database/__init__.py` 显式导出稳定仓储方法。
+5. Service 和 Router 只依赖 `monitor.database`，不依赖具体实现文件。
 
-**Q: A股数据下载失败？**
-A: akshare 走东财接口，检查网络/代理；估值走乐咕乐股接口，二者相互独立。
+### 4.3 Model 分类
 
-**Q: `data/` 缓存如何刷新？**
-A: 删除对应 `.csv`（行情缓存 `{code}_{start}_{end}.csv`，估值缓存 `val_*.csv`）后重新运行。
+| 类型 | 文件 | 用途 |
+|---|---|---|
+| API Schema | `web/schemas.py` | 请求校验、响应契约 |
+| 登录用户模型 | `monitor/database/orm_models.py` | 数据库持久化 |
+| 领域数据对象 | `monitor/database/models.py` | TradeLog、Position、PortfolioSnapshot 等服务参数 |
+| ORM 表模型 | `monitor/database/orm_models.py` | MySQL 表、索引、唯一约束 |
+| 策略结果 | `monitor/strategy/*.py` | 内存计算结果，通常使用 dict 返回给编排层 |
 
----
+ORM 对象不应直接暴露给客户端，必须由 Schema 或 Router 转换。
 
-*本工具基于历史数据统计分析，不构成投资建议。长期投资有风险，请理性决策。*
+## 5. 主要路由
 
-统计52周高低数据
-- python main.py --range52w 510300 513050
+除健康检查和登录相关接口外，业务接口需要：
 
----
+```http
+Authorization: Bearer <access_token>
+X-Request-ID: <optional-client-request-id>
+```
 
-# 个人 ETF 投资监控系统（每日哨兵）
+系统兼容 `/api` 与 `/api/v1`，客户端新开发统一使用 `/api/v1`。
 
-在上面「单只深度分析」之上，新增一套 **每日自动监控**：不再需要你手动分析一堆指标，
-程序按规则给结论，只在出现机会或风险时提醒你。原有 `src/` 分析逻辑完全保留、被复用。
+| 模块 | Method / Path | 说明 |
+|---|---|---|
+| Health | `GET /api/health` | 无鉴权健康检查 |
+| Auth | `POST /api/v1/auth/login` | 登录 |
+| Auth | `POST /api/v1/auth/refresh` | 刷新令牌 |
+| Auth | `POST /api/v1/auth/logout` | 撤销会话 |
+| Dashboard | `GET /api/v1/dashboard` | 首页聚合 |
+| Dashboard | `POST /api/v1/scan` | 手动触发扫描 |
+| Plan | `GET /api/v1/plans/overview` | 计划总览 |
+| Plan | `GET/PUT /api/v1/plans` | 查询或保存计划 |
+| Plan | `PATCH /api/v1/plans/{code}/status` | 暂停或恢复 |
+| Plan | `DELETE /api/v1/plans/{code}` | 删除计划 |
+| Plan | `GET /api/v1/plan-executions` | 计划执行记录 |
+| Asset | `GET /api/v1/positions` | 当前持仓 |
+| Asset | `GET /api/v1/asset-analytics` | 资产表现与分布 |
+| Asset | `POST/GET /api/v1/trades` | 记录或查询交易 |
+| Asset | `GET /api/v1/trades/paged` | 分页交易记录 |
+| Asset | `POST/GET /api/v1/cash` | 资金变动和余额 |
+| Asset | `GET /api/v1/cash-flows` | 分页资金流水 |
+| Watchlist | `GET/POST /api/v1/watchlist` | 查询或新增关注 |
+| Watchlist | `DELETE /api/v1/watchlist/{code}` | 删除关注 |
+| Portfolio | `GET /api/v1/portfolio` | 长期组合 |
+| Portfolio | `PUT /api/v1/portfolio/allocation` | 调整目标配置 |
+| Observation | `GET /api/v1/opportunities` | 市场观察列表 |
+| Observation | `GET /api/v1/observations/{code}` | 观察详情 |
+| Observation | `GET /api/v1/opportunities/history` | 历史机会快照 |
+| Allocation | `GET/PUT /api/v1/asset-allocation` | 资产目标配置 |
+| Capacity | `PUT /api/v1/investment-capacity` | 每月持续投入能力 |
+| Onboarding | `GET /api/v1/onboarding/steps` | 首次使用步骤状态 |
+| User | `GET /api/v1/user/status` | 投资阶段、现金和执行状态 |
+| Premium | `GET /api/v1/premium-history` | QDII 溢价历史 |
+| Signal | `GET /api/v1/range-metrics` | 多周期价格位置 |
+| Review | `GET /api/v1/monthly-review` | 月度复盘 |
 
-## 快速开始
+完整路由由 `web/main.py` 注册，新增路由文件后必须在那里显式 include。
+
+## 6. 核心业务逻辑
+
+### 6.1 关注、计划、交易与持仓
+
+```text
+ETF 基础信息
+  -> Watchlist（用户想观察）
+  -> Investment Plan（用户如何投入）
+  -> Plan Execution（某次应执行的计划）
+  -> Trade Log（真实交易事实）
+  -> Position（根据交易事实计算的当前持仓）
+```
+
+约束：
+
+- 关注不等于计划，也不等于持仓。
+- 持仓可以没有计划。
+- 删除关注不能删除计划、交易或持仓。
+- `trade_logs` 是交易事实来源。
+- `portfolio` 是派生持仓状态，不是交易事实。
+- 关联了 `plan_execution_id` 的交易才会完成对应计划实例。
+
+### 6.2 记录投资行为
+
+```text
+POST /trades
+  -> position_service.record_trade
+  -> 写入 trade_logs
+  -> 根据全部交易重算持仓和平均成本
+  -> 写入买入/卖出现金流水
+  -> 如有关联计划，更新 plan_execution.actual_amount/status
+  -> 后续 Dashboard 与资产接口读取最新事实
+```
+
+交易、持仓和现金必须在同一业务流程中更新，不能由客户端分别调用三个接口拼接。
+
+### 6.3 首页今日行动
+
+```text
+investment_plan
+  -> plan_execution_service 生成当期实例
+  -> 交易记录更新实例完成状态
+  -> dashboard 路由聚合今日待执行/已完成计划
+  -> snapshot_service 提供机会和用户决策快照
+  -> 返回今日行动、市场状态、观察摘要和未来计划
+```
+
+当天有计划时展示具体任务；无计划时展示无需操作。客户端不自行推导计划日期和行动结论。
+
+### 6.4 市场扫描与观察
+
+```text
+APScheduler / POST /scan
+  -> scan.run_scan
+  -> fetch 获取价格、IOPV 和历史区间
+  -> strategy.drawdown / premium / allocation / cash_defense
+  -> 保存价格、溢价、区间指标和信号
+  -> snapshot_service 生成机会与 Dashboard 快照
+  -> notification 按等级和时段降噪推送
+```
+
+价格位置与回撤是两个概念：
+
+- `position_pct`：当前价格在周期高低点区间的位置。
+- `pct_from_high`：当前价格距离周期最高点的跌幅。
+
+不要在前端或新 Service 中把两个字段合并成一个“区域”值。
+
+### 6.5 资产与现金
+
+```text
+trade_logs + account_funds + 最新价格
+  -> asset_calculator
+  -> 持仓市值、成本、浮动盈亏
+  -> 现金余额、现金比例
+  -> 资产总额和资产快照
+```
+
+月投入能力由 `funding_capacity.py` 计算，综合启用计划的月度折算金额、用户配置的持续投入能力和可用现金，返回投资压力与现金覆盖周期。计算逻辑必须留在服务层。
+
+## 7. 数据库维护
+
+- 数据库地址只从 `DATABASE_URL` 或 `monitor/config.py` 的 MySQL 默认配置读取。
+- `orm_base.get_engine()` 会拒绝非 MySQL URL。
+- 表结构以 `monitor/database/orm_models.py` 为准。
+- 应用不备份 MySQL；生产使用 `mysqldump`、云快照或运维备份。
+- 不要把密码、Token 或生产连接串提交到仓库。
+- 修改表结构后需要验证旧数据兼容和应用启动的幂等性。
+
+## 8. 开发约定
+
+### 新增接口
+
+1. 在对应 `web/routers/*.py` 增加路由。
+2. 在 `web/schemas.py` 增加请求/响应 Schema。
+3. 业务计算放 Service 或 Strategy，不放 Router。
+4. 数据访问通过 `monitor.database`。
+5. 新路由模块在 `web/main.py` 注册。
+6. 更新测试，并确认 `/docs` 契约正确。
+
+### 新增投资规则
+
+1. 规则实现放 `monitor/strategy/`。
+2. 输入应是事实数据，输出应可解释。
+3. 阈值优先放 `strategy_config`，不要散落硬编码。
+4. 历史结论保存 `strategy_version`，避免规则升级污染复盘。
+5. 禁止预测未来收益或把观察等级表达为买卖承诺。
+
+### 错误和日志
+
+- API 错误由 `web/main.py` 统一转换，响应包含 `code`、`detail` 和 `request_id`。
+- 客户端可传 `X-Request-ID`；未传时服务端生成。
+- 使用标准 `logging`，不要用 `print` 输出服务端业务日志。
+- 日志默认写入 `logs/etf-keep.log` 并按天轮转。
+
+## 9. 测试与检查
 
 ```bash
-python monitor.py                      # 立即扫描一次，打印“今日哨兵报告”（cron 用这个）
-python monitor.py --schedule           # 常驻定时器：交易日 10:00 / 14:30 自动扫描
-python monitor.py --codes 513100 513050  # 只扫指定代码
-python monitor.py --no-record          # 不写 SQLite（临时试跑）
+# 编译检查
+python3 -m compileall -q monitor web src tests
+
+# 全部单元测试
+.venv/bin/python -m unittest discover -s tests -p 'test_*.py'
+
+# 启动导入检查
+.venv/bin/python -c 'from web.main import app; print(app.title, app.version)'
+
+# 查看当前全部 API
+.venv/bin/python -c 'from web.main import app; print("\n".join(sorted(app.openapi()["paths"])))'
 ```
 
-输出示例（真实数据）：
+单元测试不得依赖本地数据库文件。数据库集成测试应使用隔离的 MySQL schema，并通过显式环境变量开启。
 
-```
-================================================================
-🛡️  你的定投自动化哨兵报告   2026-07-22
-================================================================
-【资金总览】总资产 116,400 | 股票 80,150（68.9%）| 现金 36,250（31.1%） 🟢正常 | 浮盈 +16,400
-【今日指令】🚨 有需要立即处理的信号！ 涉及：纳指100ETF、标普500ETF、中概互联网ETF…
+## 10. 部署
 
---- 1. 核心风控（溢价与回撤）---
-• 纳指100ETF(513100)：溢价率 +8.67%（🚨强提醒） | 距 52周高点 -16.7%（🟠机会区域） RSI 48.5  → 本周定投金额增加 50%
-• 中概互联网ETF(513050)：溢价率 -3.69%（🟢正常） | 距 52周高点 -38.2%（🔴极端区域） RSI 53.8  → 深度回撤，重点关注
-
---- 2. 仓位与纪律 ---
-• ⚠️ 沪深300ETF(510300) 仓位 41.2% / 目标 30.0%（超配）— 已超目标，停止主动买入
-• 🟢 纳指100ETF(513100) 仓位 27.7% / 目标 30.0%（低仓位机会区）— 低配 + 回撤机会区，优先补仓
-
---- 3. 本周定投计划 ---
-• 中概互联网ETF(513050) weekly 🔴加码：1,500 元（常规 1,000 → 进入极端区，加码 ×1.5）
-• 纳指100ETF(513100) weekly 🔴加码：1,500 元（常规 1,000 → 进入机会区，加码 ×1.5）
-
---- 4. 规则触发预警 ---
-• 纳指100ETF(513100) 距离触发【极端区域加仓点】还差：-8.3%
-• 标普500ETF(513650) 距离触发【禁止场内追买(溢价>5.0%)】还差：1.1%
-```
-
-## 监控规则
-
-**QDII 溢价率**（`premium = (场内价 - IOPV) / IOPV`）——跨境 ETF 场内价常偏离净值，高溢价追买 = 高价接盘：
-
-| 溢价率 | 状态 | 建议 |
-|--------|------|------|
-| < 1.5% | 🟢 正常 | 可正常场内定投 |
-| 1.5%~3% | 🟡 注意 | 减小场内买入 |
-| 3%~5% | 🔴 高风险 | 禁止场内追买 |
-| > 5% | 🚨 强提醒 | 暂停场内买入，改场外或等待 |
-
-**52 周回撤决策**（`drawdown = (当前价 - 52周高) / 52周高`）——把「看数据」升级为「给动作」：
-
-| 距高点 | 区域 | 动作 |
-|--------|------|------|
-| 0 ~ -10% | 🟢 正常 | 正常定投（×1.0） |
-| -10% ~ -15% | 🟡 关注 | 定投 ×1.2 |
-| -15% ~ -25% | 🟠 机会 | 定投 ×1.5 |
-| < -25% | 🔴 极端 | 重点关注，可分批加大 |
-
-阈值、关注列表、扫描时间都在 `monitor/config.py`，改配置即可，无需动策略代码。
-
-## 目录结构
-
-```
-monitor/
-├── config.py              # 关注列表 / 阈值 / 定时 / 存储 / Telegram 配置
-├── fetch.py               # 实时快照获取（场内价 + IOPV，akshare）
-├── database/              # MySQL / SQLAlchemy 数据中心
-│   ├── models.py          #   dataclass 数据模型
-│   └── sqlite.py          #   旧库迁移与测试兼容（非运行时数据库）
-├── portfolio/
-│   ├── position_service.py  # 交易流水 → 自动算持仓/成本/现金
-│   └── asset_calculator.py  # 市值 / 盈亏 / 仓位 / 每日快照
-├── strategy/
-│   ├── premium.py         # QDII 溢价率监控（阈值读 DB）
-│   ├── drawdown.py        # 52 周回撤决策
-│   ├── discipline.py      # 纪律检查（追高 / 恐慌机会）
-│   ├── allocation.py      # 仓位控制（实际 vs 目标权重）
-│   ├── cash_defense.py    # 现金防线
-│   └── dca_plan.py        # 定投计划（正常 / 加码）
-├── notification/
-│   ├── telegram.py        # Telegram Bot 推送
-│   └── service.py         # 统一接口 send_notification(msg, level)
-├── summary.py             # 今日行动摘要（哨兵报告）
-├── scan.py                # 每日扫描编排
-└── scheduler.py           # APScheduler 定时任务（10:00 / 14:30）
-monitor.py                 # 入口
-```
-
-## 数据库（数据中心）
-
-MySQL 是系统唯一运行时数据中心，SQLAlchemy ORM 负责表结构和连接管理：
-
-- `etf_info` — ETF 基础信息（名称/类型/是否 QDII，不写死在代码）
-- `trade_logs` — 交易流水（**唯一真相源**）
-- `portfolio` — 持仓（由流水自动算出，含目标权重）
-- `account_funds` — 现金台账（买卖自动记账）
-- `portfolio_snapshots` — 每日资产快照（资产曲线 / 回撤 / 月报原料）
-- `strategy_config` — 策略参数入库，**改参数不改代码**
-- `investment_plan` — 每只 ETF 的定投频率 / 金额 / 加码倍数
-- `etf_price_history` / `signal_history` — 每日价格与触发信号
-
-## 持仓记账与组合判断
-
-持仓永远由交易流水推导，不手工维护 `shares`：
-
-```python
-from monitor import database as db
-from monitor.portfolio import position_service as ps
-
-db.init_db()
-ps.deposit(215000)                          # 入金
-ps.record_trade("513100", "buy", 15000, 1.45)   # 买入 → 自动算成本、扣现金
-ps.record_trade("513100", "sell", 3000, 2.10)   # 卖出 → 返回已实现盈亏
-db.set_target_weight("513100", 0.30)        # 设目标仓位 30%（供仓位控制）
-db.set_investment_plan("513100", "weekly", 1000, 1.3)  # 定投计划
-```
-
-录入后，每日扫描的报告会自动带上**资金总览、现金防线、仓位控制、纪律检查、本周定投计划**。
-
-判断规则（阈值都在 `strategy_config` 表，可在线改）：
-
-| 系统 | 规则 |
-|------|------|
-| 现金防线 | 现金 >50% 🟢 充足 / 30-50% 🟢 正常 / 10-30% 🟡 偏低 / <10% 🔴 暂停买入 |
-| 仓位控制 | 实际 > 目标+5pt ⚠️ 超配停买；低配 + 回撤机会区 🟢 优先补仓 |
-| 纪律检查 | 距高点 >-5% 且 RSI>70 ⚠️ 追高；距高点 <-20% 且 RSI<35 🟢 恐慌机会 |
-| 定投计划 | 机会区 / 极端区 → 常规金额 × 加码倍数 |
-
-## 通知（Telegram）
-
-只在**异常**时推送（QDII 溢价、回撤触发、仓位异常、现金不足、纪律信号），
-且仅 `WARNING` 及以上级别，日常不打扰。可直接在 `monitor/config.py` 修改：
-
-```python
-TELEGRAM_BOT_TOKEN_CONFIG = "123456:ABC..."
-TELEGRAM_CHAT_ID_CONFIG = "123456789"
-```
-
-网页已使用账号密码登录。首次部署建议设置 `ETF_INITIAL_USERNAME`、
-`ETF_INITIAL_PASSWORD` 和 `ETF_JWT_SECRET`；详见 [部署说明](docs/deployment.md)。
-`TELEGRAM_BOT_TOKEN`、`TELEGRAM_CHAT_ID` 环境变量优先级更高，配置修改后需要重启服务。
-
-Telegram 自动化测试默认不会真的发消息：
+常规服务入口：
 
 ```bash
-python -m unittest tests.test_telegram_notification -v
+uvicorn web.main:app --host 0.0.0.0 --port 8000
 ```
 
-需要验证真实 Bot 和 Chat ID 时，显式开启端到端测试。测试直接读取
-`monitor/config.py` 中的 `TELEGRAM_BOT_TOKEN_CONFIG` 和
-`TELEGRAM_CHAT_ID_CONFIG`：
+生产环境至少配置：
+
+- `DATABASE_URL`
+- `ETF_INITIAL_USERNAME`
+- `ETF_INITIAL_PASSWORD`
+- `ETF_JWT_SECRET`
+- `TELEGRAM_BOT_TOKEN`（启用通知时）
+- `TELEGRAM_CHAT_ID`（启用通知时）
+
+如需关闭 Web 进程中的定时任务，设置：
 
 ```bash
-RUN_TELEGRAM_INTEGRATION_TEST=1 python -m unittest \
-  tests.test_telegram_notification.TelegramIntegrationTest -v
+export ETF_DISABLE_SCHEDULER=1
 ```
 
-> Telegram 在国内需代理；程序沿用系统/环境代理访问 `api.telegram.org`。
+详细 systemd、前端构建、日志和备份说明见 [docs/deployment.md](docs/deployment.md)。
 
-## 部署（Docker / cron）
+---
 
-常驻进程：`python monitor.py --schedule`。或用系统 cron 直接调单次扫描：
+本项目用于长期投资计划、执行和复盘管理，不提供交易执行，也不构成投资建议。
 
-```cron
-0  10 * * 1-5  cd /path/to/stock-backtest && .venv/bin/python monitor.py
-30 14 * * 1-5  cd /path/to/stock-backtest && .venv/bin/python monitor.py
-```
-
-## 开发进度
-
-- **Phase 1 ✅**：SQLite 数据中心（交易流水自动算持仓 / 成本 / 现金）、资产计算、每日扫描、QDII 溢价、52 周回撤、今日摘要。
-- **Phase 2 ✅**：策略参数入库、纪律检查（追高 / 恐慌机会）、仓位控制、现金防线、定投计划、Telegram 通知（仅异常）。
-- **Phase 3（规划中）**：日 / 周 / 月报、每日自动运行 wiring、数据库自动备份、复利预测、累计份额统计、Web 界面。报告中「长线复利锚定」段落已预留。
-
-*监控仅为提醒工具，基于历史与实时数据的规则判断，不构成投资建议。*

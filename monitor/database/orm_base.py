@@ -1,4 +1,4 @@
-"""SQLAlchemy engine/session lifecycle shared by MySQL and migration tools."""
+"""SQLAlchemy engine/session lifecycle for MySQL."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -21,10 +21,10 @@ _session_factory = None
 def get_engine(url: str | None = None):
     global _engine, _engine_url, _session_factory
     target = url or DATABASE_URL
+    if not target.startswith("mysql"):
+        raise RuntimeError("ETF Keep 仅支持 MySQL DATABASE_URL")
     if _engine is None or _engine_url != target:
         kwargs = {"pool_pre_ping": True, "future": True}
-        if target.startswith("sqlite"):
-            kwargs["connect_args"] = {"check_same_thread": False}
         _engine = create_engine(target, **kwargs)
         _engine_url = target
         _session_factory = sessionmaker(
