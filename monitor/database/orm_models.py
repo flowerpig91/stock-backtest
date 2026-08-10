@@ -17,7 +17,11 @@ def s(length=64, **kwargs):
 
 class EtfInfoOrm(Base):
     __tablename__ = "etf_info"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", name="uq_etf_info_instrument"),
+    )
     code: Mapped[str] = s(32, primary_key=True)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     name: Mapped[str | None] = s(128, nullable=True)
     market: Mapped[str | None] = s(32, nullable=True)
     type: Mapped[str | None] = s(64, nullable=True)
@@ -42,7 +46,11 @@ class BenchmarkCatalogOrm(Base):
 
 class EtfCatalogOrm(Base):
     __tablename__ = "etf_catalog"
+    __table_args__ = (
+        UniqueConstraint("instrument_id", name="uq_etf_catalog_instrument"),
+    )
     code: Mapped[str] = s(32, primary_key=True)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     name: Mapped[str] = s(128)
     benchmark_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     index_name: Mapped[str | None] = s(128, nullable=True)
@@ -310,8 +318,13 @@ class DashboardSnapshotOrm(Base):
 
 class TradeLogOrm(Base):
     __tablename__ = "trade_logs"
-    __table_args__ = (Index("idx_trade_code_date", "code", "date"),)
+    __table_args__ = (
+        Index("idx_trade_code_date", "code", "date"),
+        Index("idx_trade_user_instrument_date", "user_id", "instrument_id", "date"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     date: Mapped[str] = s(10)
     code: Mapped[str] = s(32)
     action: Mapped[str] = s(16)
@@ -329,8 +342,13 @@ class TradeLogOrm(Base):
 
 class PositionSyncLogOrm(Base):
     __tablename__ = "position_sync_logs"
-    __table_args__ = (Index("idx_sync_code_date", "code", "date"),)
+    __table_args__ = (
+        Index("idx_sync_code_date", "code", "date"),
+        Index("idx_sync_user_instrument_date", "user_id", "instrument_id", "date"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     date: Mapped[str] = s(10)
     code: Mapped[str] = s(32)
     shares: Mapped[float] = mapped_column(Double)
@@ -341,7 +359,13 @@ class PositionSyncLogOrm(Base):
 
 class PortfolioOrm(Base):
     __tablename__ = "portfolio"
+    __table_args__ = (
+        UniqueConstraint("user_id", "instrument_id",
+                         name="uq_portfolio_user_instrument"),
+    )
     code: Mapped[str] = s(32, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     shares: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     avg_cost: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     cost_method: Mapped[str] = s(32, default="weighted")
@@ -354,6 +378,7 @@ class PortfolioOrm(Base):
 class AccountFundOrm(Base):
     __tablename__ = "account_funds"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
     date: Mapped[str] = s(10)
     change_type: Mapped[str] = s(32)
     amount: Mapped[float] = mapped_column(Double)
@@ -364,8 +389,11 @@ class AccountFundOrm(Base):
 
 class PortfolioSnapshotOrm(Base):
     __tablename__ = "portfolio_snapshots"
-    __table_args__ = (UniqueConstraint("date", name="uq_snapshot_date"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "date", name="uq_snapshot_user_date"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
     date: Mapped[str] = s(10)
     total_asset: Mapped[float | None] = mapped_column(Double, nullable=True)
     stock_value: Mapped[float | None] = mapped_column(Double, nullable=True)
@@ -409,7 +437,13 @@ class StrategyConfigOrm(Base):
 
 class InvestmentPlanOrm(Base):
     __tablename__ = "investment_plan"
+    __table_args__ = (
+        UniqueConstraint("user_id", "instrument_id",
+                         name="uq_plan_user_instrument"),
+    )
     code: Mapped[str] = s(32, primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     frequency: Mapped[str] = s(16, default="weekly")
     normal_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     boost_ratio: Mapped[float] = mapped_column(Double, default=1.5, server_default=text("1.5"))
@@ -420,8 +454,12 @@ class InvestmentPlanOrm(Base):
 
 class InvestmentBudgetOrm(Base):
     __tablename__ = "investment_budget"
+    __table_args__ = (
+        UniqueConstraint("user_id", "period", name="uq_budget_user_period"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    period: Mapped[str] = s(7, unique=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    period: Mapped[str] = s(7)
     planned_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     actual_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     status: Mapped[str] = s(16, default="active")
@@ -432,8 +470,13 @@ class InvestmentBudgetOrm(Base):
 
 class PlanExecutionOrm(Base):
     __tablename__ = "plan_execution"
-    __table_args__ = (UniqueConstraint("code", "scheduled_date", name="uq_execution_code_date"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "instrument_id", "scheduled_date",
+                         name="uq_execution_user_instrument_date"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     code: Mapped[str] = s(32)
     scheduled_date: Mapped[str] = s(10)
     window_end: Mapped[str] = s(10)
@@ -461,6 +504,7 @@ class DcaCheckinOrm(Base):
     __tablename__ = "dca_checkin"
     __table_args__ = (Index("idx_checkin_code_date", "code", "date"),)
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
     date: Mapped[str] = s(10)
     code: Mapped[str] = s(32)
     status: Mapped[str] = s(16, default="UNKNOWN")
@@ -537,12 +581,20 @@ class OvernightReferenceOrm(Base):
     change_pct: Mapped[float | None] = mapped_column(Double, nullable=True)
 
 
-class WatchlistOrm(Base):
-    __tablename__ = "watchlist"
-    code: Mapped[str] = s(32, primary_key=True)
-    name: Mapped[str | None] = s(128, nullable=True)
-    region: Mapped[str | None] = s(32, nullable=True)
-    qdii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+class UserWatchlistOrm(Base):
+    """用户与公共 ETF 标的的关注关系；不承载计划或持仓语义。"""
+    __tablename__ = "user_watchlist"
+    __table_args__ = (
+        UniqueConstraint("user_id", "instrument_id",
+                         name="uq_user_watchlist_user_instrument"),
+        Index("idx_user_watchlist_user_status", "user_id", "status"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    instrument_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = s(16, default="active")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str] = s(32)
 
 
 class MarketStateDailyOrm(Base):
@@ -594,6 +646,86 @@ class NotificationLogOrm(Base):
     code: Mapped[str] = s(32)
     signal_type: Mapped[str] = s(32)
     last_send_time: Mapped[str] = s(32)
+
+
+class NotificationMessageOrm(Base):
+    """用户消息事实；内容在生成时固化，模板升级不改写历史。"""
+    __tablename__ = "notification_message"
+    __table_args__ = (
+        UniqueConstraint("idempotency_key", name="uq_notification_message_key"),
+        Index("idx_notification_user_created", "user_id", "created_at"),
+        Index("idx_notification_user_read", "user_id", "read_at"),
+        Index("idx_notification_user_category", "user_id", "category"),
+        Index("idx_notification_group", "user_id", "group_key"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    category: Mapped[str] = s(32)
+    scene: Mapped[str] = s(64)
+    message_type: Mapped[str] = s(64)
+    severity: Mapped[str] = s(16, default="info")
+    template_code: Mapped[str | None] = s(64, nullable=True)
+    template_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    title: Mapped[str] = s(255)
+    summary: Mapped[str | None] = s(500, nullable=True)
+    content: Mapped[str] = mapped_column(Text)
+    payload_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    source_type: Mapped[str | None] = s(64, nullable=True)
+    source_id: Mapped[str | None] = s(128, nullable=True)
+    source_event_id: Mapped[str | None] = s(128, nullable=True)
+    idempotency_key: Mapped[str] = s(255)
+    group_key: Mapped[str | None] = s(255, nullable=True)
+    occurred_at: Mapped[str] = s(32)
+    read_at: Mapped[str | None] = s(32, nullable=True)
+    archived_at: Mapped[str | None] = s(32, nullable=True)
+    expires_at: Mapped[str | None] = s(32, nullable=True)
+    created_at: Mapped[str] = s(32)
+
+
+class NotificationDeliveryOrm(Base):
+    __tablename__ = "notification_delivery"
+    __table_args__ = (
+        UniqueConstraint("notification_id", "channel", "target_key",
+                         name="uq_notification_delivery_target"),
+        Index("idx_notification_delivery_pending", "channel", "status", "next_retry_at"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    notification_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    channel: Mapped[str] = s(16)
+    target_key: Mapped[str] = s(255)
+    user_device_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = s(16, default="pending")
+    attempt_count: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
+    next_retry_at: Mapped[str | None] = s(32, nullable=True)
+    provider_message_id: Mapped[str | None] = s(255, nullable=True)
+    error_code: Mapped[str | None] = s(64, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    queued_at: Mapped[str] = s(32)
+    sent_at: Mapped[str | None] = s(32, nullable=True)
+    delivered_at: Mapped[str | None] = s(32, nullable=True)
+    opened_at: Mapped[str | None] = s(32, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
+
+
+class NotificationTemplateOrm(Base):
+    __tablename__ = "notification_template"
+    __table_args__ = (
+        UniqueConstraint("template_code", "version",
+                         name="uq_notification_template_version"),
+    )
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    template_code: Mapped[str] = s(64)
+    version: Mapped[int] = mapped_column(Integer)
+    scene: Mapped[str] = s(64)
+    message_type: Mapped[str] = s(64)
+    title_template: Mapped[str] = s(500)
+    summary_template: Mapped[str | None] = s(1000, nullable=True)
+    content_template: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = s(16, default="active")
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
 
 
 class SystemConfigOrm(Base):
@@ -651,6 +783,9 @@ class NotificationPreferenceOrm(Base):
     apns_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     morning_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     afternoon_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    market_alert_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    plan_reminder_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    system_enabled: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
     timezone: Mapped[str] = s(64, default="Asia/Shanghai")
     updated_at: Mapped[str] = s(32)
 
@@ -666,9 +801,10 @@ ORM_MODELS = [
     PortfolioSnapshotOrm, AssetAllocationOrm, CashPlanOrm, StrategyConfigOrm,
     InvestmentPlanOrm, InvestmentBudgetOrm, PlanExecutionOrm, DcaCheckinOrm,
     EtfPriceHistoryOrm, RangeMetricOrm, PremiumHistoryOrm,
-    QdiiPremiumThresholdOrm, OvernightReferenceOrm, WatchlistOrm,
+    QdiiPremiumThresholdOrm, OvernightReferenceOrm, UserWatchlistOrm,
     MarketStateDailyOrm, DailyPositionReportOrm, SignalHistoryOrm,
-    NotificationLogOrm, SystemConfigOrm, UserOrm, UserSessionOrm,
+    NotificationLogOrm, NotificationMessageOrm, NotificationDeliveryOrm,
+    NotificationTemplateOrm, SystemConfigOrm, UserOrm, UserSessionOrm,
     UserDeviceOrm, NotificationPreferenceOrm,
 ]
 
@@ -710,11 +846,14 @@ TABLE_COMMENTS = {
     "premium_history": "QDII场内溢价与单位净值历史",
     "qdii_premium_thresholds": "QDII ETF个性化溢价阈值",
     "overnight_reference": "隔夜外盘基准参考",
-    "watchlist": "启用的ETF关注列表",
+    "user_watchlist": "用户与ETF标的关注关系",
     "market_state_daily": "每日整体市场状态",
     "daily_position_report": "ETF每日市场位置报告",
     "signal_history": "资产级市场信号历史",
     "notification_log": "通知发送降噪记录",
+    "notification_message": "用户消息中心事实",
+    "notification_delivery": "消息多渠道投递状态",
+    "notification_template": "版本化消息文案模板",
     "system_config": "非敏感系统键值配置",
     "users": "ETF Keep登录用户",
     "user_sessions": "用户刷新会话",
@@ -930,6 +1069,44 @@ COMMON_COLUMN_COMMENTS = {
     "morning_enabled": "是否接收上午广播",
     "afternoon_enabled": "是否接收下午广播",
     "timezone": "用户时区",
+    "category": "消息分类：market_alert、plan_reminder或system",
+    "scene": "消息业务场景",
+    "message_type": "具体消息类型",
+    "severity": "消息级别：info、warning或critical",
+    "template_code": "消息模板编码",
+    "template_version": "生成消息时使用的模板版本",
+    "title": "消息标题",
+    "summary": "消息列表摘要",
+    "content": "生成时固化的完整消息内容",
+    "payload_json": "消息结构化详情JSON",
+    "source_type": "来源事件类型",
+    "source_id": "来源业务记录ID",
+    "source_event_id": "来源事件ID",
+    "idempotency_key": "消息生成幂等键",
+    "group_key": "同批次或同日期消息分组键",
+    "occurred_at": "业务事件发生时间",
+    "read_at": "用户阅读时间",
+    "archived_at": "用户归档时间",
+    "provider_message_id": "外部投递平台消息ID",
+    "notification_id": "所属消息ID",
+    "channel": "投递渠道：telegram或apns",
+    "target_key": "投递目标唯一标识",
+    "user_device_id": "用户设备ID",
+    "attempt_count": "投递尝试次数",
+    "next_retry_at": "下次允许重试时间",
+    "error_code": "失败错误码",
+    "error_message": "失败原因",
+    "queued_at": "进入投递队列时间",
+    "sent_at": "发送成功时间",
+    "delivered_at": "渠道确认送达时间",
+    "opened_at": "用户从通知打开时间",
+    "version": "模板版本",
+    "title_template": "标题模板",
+    "summary_template": "摘要模板",
+    "content_template": "正文模板",
+    "market_alert_enabled": "是否接收市场提醒",
+    "plan_reminder_enabled": "是否接收定投提醒",
+    "system_enabled": "是否接收系统通知",
 }
 
 COLUMN_COMMENT_OVERRIDES = {

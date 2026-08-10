@@ -26,7 +26,7 @@ def active_codes() -> list[str]:
         db.watchlist_codes()
         + [row["code"] for row in db.get_investment_plans()
            if row.get("status") == "active"]
-        + [position.code for position in db.get_positions(nonzero=True)]
+        + db.all_position_codes()
     ))
 
 
@@ -48,8 +48,12 @@ def prepare_market_data_for_scan(codes: list[str] | None = None,
     }
 
 
-def submit_observation_jobs(codes: list[str], *, include_persistent: bool = True,
-                            enqueue: bool = False) -> dict[str, list[dict]]:
+def submit_observation_jobs(
+    codes: list[str], *, include_persistent: bool = True,
+    enqueue: bool = False, trigger_type: str = "scheduled",
+    requested_by_user_id: int | None = None, history_days: int = 14,
+    include_premium: bool = False,
+) -> dict[str, list[dict]]:
     """Create per-instrument jobs; quote jobs are later executed as one provider batch."""
     from monitor.infrastructure import get_job_queue
     from monitor.market_data.sync_service import QUEUE_NAME
@@ -60,7 +64,8 @@ def submit_observation_jobs(codes: list[str], *, include_persistent: bool = True
                                microsecond=0).isoformat(timespec="minutes")
     today = date.today()
     jobs: dict[str, list[dict]] = {
-        "realtime_quote": [], "unit_nav": [], "valuation": []}
+        "realtime_quote": [], "unit_nav": [], "valuation": [],
+        "premium_history": []}
     for code in codes:
         instrument = _instrument_for_code(code)
         definitions = [(
@@ -69,18 +74,29 @@ def submit_observation_jobs(codes: list[str], *, include_persistent: bool = True
         )]
         if include_persistent:
             definitions.extend([
-                ("unit_nav", None, (today - timedelta(days=13)).isoformat(),
+                ("unit_nav", None, (today - timedelta(days=max(history_days, 1) - 1)).isoformat(),
                  today.isoformat(),
-                 f"{instrument.instrument_id}:unit_nav:{today.isoformat()}:v1", 60),
+                 f"{instrument.instrument_id}:unit_nav:{history_days}:{today.isoformat()}:v1", 80),
                 ("valuation", None, today.isoformat(), today.isoformat(),
                  f"{instrument.instrument_id}:valuation:{today.isoformat()}:v1", 40),
             ])
+            if include_premium:
+                definitions.append((
+                    "premium_history", None,
+                    (today - timedelta(days=max(history_days, 1) - 1)).isoformat(),
+                    today.isoformat(),
+                    f"{instrument.instrument_id}:premium_history:{history_days}:"
+                    f"{today.isoformat()}:v1", 60,
+                ))
         for data_type, adjustment, start, end, key, priority in definitions:
             job = repository.create_sync_job(
                 instrument_id=instrument.instrument_id, data_type=data_type,
                 adjustment=adjustment, start_date=start, end_date=end,
-                trigger_type="scheduled", priority=priority,
-                idempotency_key=key)
+                trigger_type=trigger_type, priority=priority,
+                idempotency_key=key,
+                requested_by_user_id=requested_by_user_id)
+            if job["status"] in {"failed", "partial"}:
+                job = repository.retry_sync_job(int(job["id"]))
             job["symbol"] = code
             jobs[data_type].append(job)
             if enqueue and job["status"] == "pending":
@@ -170,7 +186,11 @@ def execute_observation_job(job: dict) -> dict:
         return _failure(job, KeyError(f"标的不存在：{instrument_id}"))
     batch_id = uuid.uuid4().hex
     data_type = str(job["data_type"])
-    provider_name = "akshare_unit_nav" if data_type == "unit_nav" else "akshare_legulegu"
+    provider_name = {
+        "unit_nav": "akshare_unit_nav",
+        "valuation": "akshare_legulegu",
+        "premium_history": "derived_daily_bar_nav",
+    }.get(data_type, "unknown")
     repository.start_fetch_batch(
         batch_id=batch_id, job_id=job_id, instrument_id=instrument_id,
         data_type=data_type, provider=provider_name,
@@ -189,6 +209,10 @@ def execute_observation_job(job: dict) -> dict:
             payload = AkShareValuationProvider().fetch_valuation(instrument.symbol)
             quality = "valid" if payload.get("available") else "partial"
             written = 1
+        elif data_type == "premium_history":
+            premium_rows = _premium_history_rows(
+                instrument, job["start_date"], job["end_date"])
+            written = len(premium_rows)
         else:
             raise ValueError(f"不支持的Observation任务类型：{data_type}")
         # 外部请求已结束；事实/兼容投影、批次和任务状态同事务提交。
@@ -201,12 +225,15 @@ def execute_observation_job(job: dict) -> dict:
                     db.upsert_unit_nav(
                         row["date"], instrument.symbol, row["unit_nav"],
                         provider_name)
-            else:
+            elif data_type == "valuation":
                 repository.upsert_valuation(
                     instrument_id, job["end_date"], payload, provider=provider_name,
                     batch_id=batch_id, quality_status=quality,
                     quality_message=(payload.get("note")
                                      if quality != "valid" else None))
+            else:
+                for row in premium_rows:
+                    db.record_premium(**row)
             repository.finish_fetch_batch(
                 batch_id, "succeeded", received_count=written,
                 accepted_count=written)
@@ -215,6 +242,34 @@ def execute_observation_job(job: dict) -> dict:
                 "batch_id": batch_id}
     except Exception as exc:  # noqa: BLE001
         return _finish_batch_failure(job, batch_id, exc)
+
+
+def _premium_history_rows(instrument, start_date: str, end_date: str) -> list[dict]:
+    """Derive public premium history from already persisted canonical facts."""
+    from monitor.market_data.domain import Adjustment
+    from monitor.strategy.premium import classify_premium, compute_premium
+
+    bars = repository.get_daily_bars(
+        instrument.instrument_id, start_date, end_date, Adjustment.NONE)
+    navs = repository.get_fund_navs(
+        instrument.instrument_id, start_date, end_date)
+    nav_by_date = {row["nav_date"]: float(row["unit_nav"]) for row in navs}
+    result = []
+    for bar in bars:
+        nav = nav_by_date.get(bar.trade_date.isoformat())
+        premium_pct = compute_premium(float(bar.close), nav) if nav else None
+        if premium_pct is None:
+            continue
+        result.append({
+            "date": bar.trade_date.isoformat(), "code": instrument.symbol,
+            "market_price": float(bar.close), "iopv": None,
+            "premium_pct": round(premium_pct, 2),
+            "level": classify_premium(premium_pct)["level"],
+            "source": "market_fact_close_unit_nav",
+            "data_status": "invalid_outlier" if abs(premium_pct) > 30 else "ok",
+            "unit_nav": nav,
+        })
+    return result
 
 
 def refresh_realtime_quotes(codes: list[str]) -> dict:
@@ -230,7 +285,7 @@ def _instrument_for_code(code: str):
     info = db.get_etf_info(code)
     watch = db.get_watch_item(code)
     market = normalize_market(
-        info.market if info else (watch.get("region") if watch else "CN"))
+        info.market if info else "CN")
     return ensure_legacy_instrument(
         code, market, name=info.name if info else (watch.get("name", "") if watch else ""),
         currency=info.currency if info else None)

@@ -21,6 +21,7 @@ class EtfInfo:
     index_name: str
     currency: str        # CNY / USD ...
     is_qdii: int          # 1 需要溢价监控，0 不需要
+    instrument_id: int | None = None
 
 
 @dataclass
@@ -42,6 +43,7 @@ class TradeLog:
     # 兼容初始化用户迁移后通过 SELECT * 读取的所属用户列。
     # 默认值由数据库与服务层共同维护，避免改变现有调用方。
     user_id: int | None = None
+    instrument_id: int | None = None
 
 
 @dataclass
@@ -55,6 +57,7 @@ class PositionSyncLog:
     note: str = ""
     id: int | None = None
     user_id: int | None = None
+    instrument_id: int | None = None
 
 
 @dataclass
@@ -69,6 +72,7 @@ class Position:
     source_as_of: str | None = None
     source_reference: str | None = None
     user_id: int | None = None
+    instrument_id: int | None = None
 
     def market_value(self, price: float) -> float:
         return self.shares * price

@@ -166,6 +166,22 @@ def get_daily_bars(instrument_id: int, start_date: str, end_date: str,
         ) for row in rows]
 
 
+def latest_daily_bar(instrument_id: int, as_of: str,
+                     adjustment: Adjustment = Adjustment.FORWARD) -> dict | None:
+    """Return the newest canonical daily close on or before the requested date."""
+    with session_scope() as session:
+        row = session.scalar(select(MarketDailyBarOrm).where(
+            MarketDailyBarOrm.instrument_id == instrument_id,
+            MarketDailyBarOrm.trade_date <= as_of,
+            MarketDailyBarOrm.adjustment == adjustment.value,
+            MarketDailyBarOrm.quality_status != "rejected",
+        ).order_by(MarketDailyBarOrm.trade_date.desc()).limit(1))
+        if row is None:
+            return None
+        return {"trade_date": row.trade_date, "close": float(row.close),
+                "provider": row.provider, "quality_status": row.quality_status}
+
+
 def upsert_fund_navs(instrument_id: int, rows: list[dict], *, provider: str,
                      batch_id: str) -> int:
     now = _now()
@@ -202,6 +218,18 @@ def latest_fund_nav(instrument_id: int) -> dict | None:
             FundNavFactOrm.quality_status != "rejected",
         ).order_by(FundNavFactOrm.nav_date.desc()).limit(1))
         return _orm_dict(row) if row else None
+
+
+def get_fund_navs(instrument_id: int, start_date: str,
+                  end_date: str) -> list[dict]:
+    with session_scope() as session:
+        rows = session.scalars(select(FundNavFactOrm).where(
+            FundNavFactOrm.instrument_id == instrument_id,
+            FundNavFactOrm.nav_date >= start_date,
+            FundNavFactOrm.nav_date <= end_date,
+            FundNavFactOrm.quality_status != "rejected",
+        ).order_by(FundNavFactOrm.nav_date)).all()
+        return [_orm_dict(row) for row in rows]
 
 
 def upsert_valuation(instrument_id: int, valuation_date: str, payload: dict,

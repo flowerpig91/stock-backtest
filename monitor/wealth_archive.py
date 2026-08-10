@@ -15,15 +15,18 @@ INFLOW_TYPES = {"deposit", "income", "transfer_in"}
 def build_wealth_archive(
     as_of: date | None = None,
     history_months: int = 12,
+    user_id: int | None = None,
 ) -> dict:
     """构建长期投资档案；不预测、不插值，也不写数据库。"""
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     target = as_of or date.today()
     months = max(1, int(history_months))
     trades = [
-        trade for trade in db.get_trades()
+        trade for trade in db.get_trades(user_id)
         if trade.date <= target.isoformat()
     ]
-    executions = _execution_rows(target)
+    executions = _execution_rows(user_id, target)
     assets = _current_assets(target)
     accumulation = _build_investment_accumulation(
         trades, executions, target, months)
@@ -33,7 +36,7 @@ def build_wealth_archive(
         "history_months": months,
         "summary": _build_summary(
             trades, executions, assets, accumulation, target),
-        "asset_history": _build_asset_history(target, months),
+        "asset_history": _build_asset_history(user_id, target, months),
         "asset_history_note": (
             "数据基于已有资产快照，缺失月份不会自动推算。"
         ),
@@ -83,14 +86,15 @@ def _build_summary(
     }
 
 
-def _build_asset_history(as_of: date, history_months: int) -> list[dict]:
+def _build_asset_history(user_id: int, as_of: date,
+                         history_months: int) -> list[dict]:
     start = _month_start(_shift_month(as_of, history_months - 1)).isoformat()
     with db.get_conn() as conn:
         rows = conn.execute(
             "SELECT date,total_asset,stock_value,cash"
             " FROM portfolio_snapshots"
-            " WHERE date>=? AND date<=? ORDER BY date",
-            (start, as_of.isoformat()),
+            " WHERE user_id=? AND date>=? AND date<=? ORDER BY date",
+            (user_id, start, as_of.isoformat()),
         ).fetchall()
     monthly: dict[str, dict] = {}
     for row in rows:
@@ -246,14 +250,14 @@ def _build_fact_milestones(
     return milestones
 
 
-def _execution_rows(as_of: date) -> list[dict]:
+def _execution_rows(user_id: int, as_of: date) -> list[dict]:
     with db.get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM plan_execution"
-            " WHERE scheduled_date<=?"
+            " WHERE user_id=? AND scheduled_date<=?"
             " AND lifecycle_status!='not_started'"
             " ORDER BY scheduled_date,id",
-            (as_of.isoformat(),),
+            (user_id, as_of.isoformat()),
         ).fetchall()
     return [dict(row) for row in rows]
 

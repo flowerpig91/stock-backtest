@@ -22,38 +22,25 @@ async function load() {
 }
 
 const dlg = ref(false)
-const editing = ref(false)
 const form = reactive({
-  code: '', name: '', region: 'cn', qdii: false,
-  market: 'A股', type: '', index_name: '', currency: 'CNY',
+  code: '',
 })
 
 function openAdd() {
-  editing.value = false
-  Object.assign(form, { code: '', name: '', region: 'cn', qdii: false,
-    market: 'A股', type: '', index_name: '', currency: 'CNY' })
-  dlg.value = true
-}
-
-function openEdit(row: any) {
-  editing.value = true
-  Object.assign(form, {
-    code: row.code, name: row.name, region: row.region, qdii: row.qdii,
-    market: row.market || 'A股', type: row.type || '',
-    index_name: row.index_name || '', currency: row.currency || 'CNY',
-  })
+  form.code = ''
   dlg.value = true
 }
 
 async function submit() {
-  if (!form.code || !form.name) {
-    ElMessage.warning('请填写代码和名称')
+  if (!form.code) {
+    ElMessage.warning('请填写ETF代码')
     return
   }
   submitting.value = true
   try {
-    await api.addWatchlist({ ...form })
-    ElMessage.success(editing.value ? '已更新监控标的' : '已加入关注列表，可点击“同步数据”补齐历史行情')
+    const instrument = await api.etf(form.code)
+    await api.addWatchlist(instrument.instrument_id)
+    ElMessage.success('已加入关注列表，可点击“同步数据”补齐历史行情')
     dlg.value = false
     await load()
   } finally {
@@ -64,7 +51,7 @@ async function submit() {
 async function initialize(row: any) {
   initializingCode.value = row.code
   try {
-    const result = await api.initializeWatchlist(row.code, 365)
+    const result = await api.initializeWatchlist(row.instrument_id, 365)
     if (result.status === 'completed') {
       ElMessage.success(`${row.name} 数据同步完成`)
     } else {
@@ -98,7 +85,7 @@ async function remove(row: any) {
     `将 ${row.name}（${row.code}）移出关注列表？该标的的持仓、交易与历史信号都会保留，只是不再每日监控。`,
     '确认移出', { type: 'warning', confirmButtonText: '移出', cancelButtonText: '取消' },
   )
-  await api.removeWatchlist(row.code)
+  await api.removeWatchlist(row.instrument_id)
   ElMessage.success('已移出，历史数据已保留')
   await load()
 }
@@ -140,8 +127,8 @@ onMounted(load)
         </el-table-column>
         <el-table-column label="区域" width="95">
           <template #default="{ row }">
-            <el-tag size="small" :type="row.region === 'us' ? 'warning' : 'success'">
-              {{ row.region === 'us' ? '美国资产' : '中国资产' }}
+            <el-tag size="small" :type="row.region === 'cn' ? 'success' : 'warning'">
+              {{ row.region === 'cn' ? '中国资产' : '海外资产' }}
             </el-tag>
           </template>
         </el-table-column>
@@ -238,53 +225,22 @@ onMounted(load)
             <el-button link type="success" size="small"
                        :loading="initializingCode === row.code"
                        @click="initialize(row)">同步数据</el-button>
-            <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
             <el-button link type="danger" size="small" @click="remove(row)">移出</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <el-dialog v-model="dlg" :title="editing ? '编辑监控标的' : '添加监控标的'" width="500px">
+    <el-dialog v-model="dlg" title="添加监控标的" width="500px">
       <el-form :model="form" label-width="88px">
         <el-form-item label="代码">
-          <el-input v-model="form.code" :disabled="editing" placeholder="如 513500" />
-        </el-form-item>
-        <el-form-item label="名称">
-          <el-input v-model="form.name" placeholder="如 标普500ETF" />
-        </el-form-item>
-        <el-form-item label="区域">
-          <el-radio-group v-model="form.region">
-            <el-radio-button value="cn">中国资产</el-radio-button>
-            <el-radio-button value="us">美国资产</el-radio-button>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="跨境QDII">
-          <el-switch v-model="form.qdii" />
-          <span class="muted">　开启后每日监控场内溢价</span>
-        </el-form-item>
-        <el-divider content-position="left">基础信息</el-divider>
-        <el-form-item label="市场">
-          <el-input v-model="form.market" placeholder="如 A股 / QDII" />
-        </el-form-item>
-        <el-form-item label="资产类型">
-          <el-input v-model="form.type" placeholder="如 宽基 / 成长 / 互联网" />
-        </el-form-item>
-        <el-form-item label="跟踪指数">
-          <el-input v-model="form.index_name" placeholder="如 CSI300 / NASDAQ100" />
-        </el-form-item>
-        <el-form-item label="币种">
-          <el-select v-model="form.currency" style="width: 100%">
-            <el-option value="CNY" label="人民币 CNY" />
-            <el-option value="USD" label="美元 USD" />
-            <el-option value="HKD" label="港币 HKD" />
-          </el-select>
+          <el-input v-model="form.code" placeholder="如 513500" />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dlg = false">取消</el-button>
         <el-button type="primary" :loading="submitting" @click="submit">
-          {{ editing ? '保存' : '添加' }}
+          添加
         </el-button>
       </template>
     </el-dialog>

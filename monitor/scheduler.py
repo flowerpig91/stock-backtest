@@ -22,19 +22,45 @@ logger = logging.getLogger(__name__)
 
 def run_once() -> None:
     """执行完整扫描并发送对应上午/下午的全ETF陪伴播报。"""
-    from monitor.scan import run_scan
     from monitor import scheduler_status
-    from monitor.summary import build_summary
 
     scheduler_status.mark_full_scan_started()
     from monitor.market_data.observation_worker import prepare_market_data_for_scan
     prepared = prepare_market_data_for_scan()
-    result = run_scan(snapshots=prepared["quotes"]["data"])
+    from sqlalchemy import select
+    from monitor.database.orm_base import session_scope
+    from monitor.database.orm_models import UserOrm
+    with session_scope() as session:
+        user_ids = list(session.scalars(select(UserOrm.id).where(
+            UserOrm.status == "active")).all())
+    results = []
+    for user_id in user_ids:
+        try:
+            result, summary = _run_user_scan(
+                int(user_id), prepared["quotes"]["data"])
+            results.append(result)
+            logger.info("用户 %s 扫描摘要：\n%s", user_id, summary)
+        except Exception:  # one user's report must not stop the remaining users
+            logger.exception("用户 %s 完整扫描或摘要生成失败", user_id)
     scheduler_status.mark_full_scan_completed()
     from monitor import snapshot_service
     snapshot_service.invalidate_all_dashboards()
-    logger.info("完整扫描执行完成\n%s", build_summary(result))
+    logger.info("完整扫描执行完成：%d 个用户", len(results))
     _submit_close_daily_jobs()
+
+
+def _run_user_scan(user_id: int, snapshots: list[dict]) -> tuple[dict, str]:
+    """在同一用户作用域中完成扫描和所有依赖私有数据的摘要读取。"""
+    from monitor.scan import run_scan
+    from monitor.summary import build_summary
+    from monitor.user_scope import bind_user_id, reset_user_id
+
+    token = bind_user_id(int(user_id))
+    try:
+        result = run_scan(snapshots=snapshots)
+        return result, build_summary(result)
+    finally:
+        reset_user_id(token)
 
 
 def _submit_close_daily_jobs() -> list[int]:
@@ -43,14 +69,8 @@ def _submit_close_daily_jobs() -> list[int]:
     from zoneinfo import ZoneInfo
     if datetime.now(ZoneInfo(config.TIMEZONE)).hour < 15:
         return []
-    from monitor import database as db
     from monitor.market_data.sync_service import submit_code_daily_sync
-    codes = list(dict.fromkeys(
-        db.watchlist_codes()
-        + [row["code"] for row in db.get_investment_plans()
-           if row.get("status") == "active"]
-        + [position.code for position in db.get_positions(nonzero=True)]
-    ))
+    codes = _active_market_codes()
     job_ids = []
     for code in codes:
         try:
@@ -63,6 +83,23 @@ def _submit_close_daily_jobs() -> list[int]:
     return job_ids
 
 
+def _active_market_codes() -> list[str]:
+    """系统级采集范围：所有用户关注、启用计划和非零持仓的公共代码并集。"""
+    from sqlalchemy import text
+    from monitor.database.orm_base import session_scope
+
+    with session_scope() as session:
+        rows = session.execute(text(
+            "SELECT DISTINCT i.symbol FROM instrument i JOIN ("
+            "SELECT instrument_id FROM user_watchlist WHERE status='active' "
+            "UNION SELECT instrument_id FROM investment_plan WHERE status='active' "
+            "UNION SELECT instrument_id FROM portfolio WHERE shares>0"
+            ") active ON active.instrument_id=i.instrument_id "
+            "WHERE i.status='active' ORDER BY i.symbol"
+        )).scalars().all()
+    return [str(code) for code in rows if code]
+
+
 def run_market_data_worker() -> None:
     """短任务轮询；MySQL pending表保证Redis通知丢失时任务仍可执行。"""
     try:
@@ -72,6 +109,17 @@ def run_market_data_worker() -> None:
             logger.info("市场数据Worker处理 %d 个任务", len(results))
     except Exception:  # noqa: BLE001
         logger.exception("市场数据Worker执行失败")
+
+
+def run_notification_delivery_worker() -> None:
+    """投递已持久化消息；失败只重试 Delivery，不重新执行来源业务。"""
+    try:
+        from monitor.notification.message_service import deliver_pending
+        result = deliver_pending()
+        if any(result.values()):
+            logger.info("消息投递完成：%s", result)
+    except Exception:  # noqa: BLE001
+        logger.exception("消息Delivery Worker执行失败")
 
 
 def run_overnight() -> None:
@@ -91,6 +139,10 @@ def start_scheduler() -> None:
         run_market_data_worker, "interval",
         seconds=config.MARKET_DATA_WORKER_INTERVAL_SECONDS,
         id="market_data_worker", max_instances=1, coalesce=True,
+    )
+    sched.add_job(
+        run_notification_delivery_worker, "interval", seconds=30,
+        id="notification_delivery_worker", max_instances=1, coalesce=True,
     )
     for hh, mm in config.FULL_SCAN_TIMES:
         sched.add_job(

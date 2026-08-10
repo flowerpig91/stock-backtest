@@ -13,7 +13,8 @@ from monitor import database as db
 from monitor.database.models import PortfolioSnapshot
 
 
-def calculate(prices: dict[str, float]) -> dict:
+def calculate(user_id: int | dict[str, float],
+              prices: dict[str, float] | None = None) -> dict:
     """
     计算完整资产画像。
 
@@ -27,7 +28,11 @@ def calculate(prices: dict[str, float]) -> dict:
           "missing_prices": [codes 缺价的],
         }
     """
-    positions = db.get_positions(nonzero=True)
+    if prices is None:
+        user_id, prices = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id if isinstance(user_id, int) else None)
+    positions = db.get_positions(user_id, nonzero=True)
     info = {e.code: e for e in db.all_etf_info()}
 
     rows = []
@@ -55,7 +60,7 @@ def calculate(prices: dict[str, float]) -> dict:
             "profit_rate": round(pos.profit_rate(price), 4),
         })
 
-    cash = db.get_cash()
+    cash = db.get_cash(user_id)
     total = stock_value + cash
     total_pl = stock_value - total_cost
     for row in rows:
@@ -87,22 +92,28 @@ def live_prices(codes: list[str]) -> dict[str, float]:
     return {c: v["price"] for c, v in snap.items() if v.get("price") is not None}
 
 
-def calculate_from_stored_prices(as_of: str | None = None) -> dict:
+def calculate_from_stored_prices(user_id: int | str | None = None,
+                                 as_of: str | None = None) -> dict:
     """用数据库中截至指定日期的最近价格计算资产，不发起实时行情请求。
 
     Dashboard、财富规划等只读页面必须共用这个入口，避免一处使用最新价格重算、
     另一处读取旧的 portfolio_snapshots，导致同一时刻显示不同的总资产。
     """
+    if isinstance(user_id, str) and as_of is None:
+        user_id, as_of = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     d = as_of or _date.today().strftime("%Y-%m-%d")
-    positions = db.get_positions(nonzero=True)
+    positions = db.get_positions(user_id, nonzero=True)
     prices = {
         p.code: db.get_price_on_or_before(p.code, d) or p.avg_cost
         for p in positions
     }
-    return calculate(prices)
+    return calculate(user_id, prices)
 
 
-def snapshot(prices: dict[str, float], date: str | None = None) -> dict:
+def snapshot(user_id: int | dict[str, float], prices: dict[str, float] | None = None,
+             date: str | None = None) -> dict:
     """算一次资产画像并写入 portfolio_snapshots（每日快照），返回画像。
 
     max_drawdown = (今日 total_asset − 历史峰值) / 历史峰值，<=0。历史峰值取
@@ -110,10 +121,14 @@ def snapshot(prices: dict[str, float], date: str | None = None) -> dict:
     stock_cost 一并存下来，多年后回看某天的收益率不用依赖会被后续交易重算覆盖的
     portfolio 当前值。
     """
+    if isinstance(user_id, dict):
+        user_id, prices, date = None, user_id, prices if isinstance(prices, str) else date
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     d = date or _date.today().strftime("%Y-%m-%d")
-    a = calculate(prices)
+    a = calculate(user_id, prices)
 
-    prev_peak = db.max_total_asset_before(d)
+    prev_peak = db.max_total_asset_before(user_id, d)
     peak = max(prev_peak, a["total_asset"])
     max_drawdown = round((a["total_asset"] - peak) / peak, 4) if peak > 0 else 0.0
 
@@ -122,7 +137,7 @@ def snapshot(prices: dict[str, float], date: str | None = None) -> dict:
         stock_cost=a["total_cost"], cash=a["cash"],
         # portfolio_snapshots.position_ratio 是历史列名，存储含义为权益占总资产比例。
         position_ratio=a["equity_ratio"], profit_loss=a["total_profit_loss"],
-        profit_rate=a["total_profit_rate"], max_drawdown=max_drawdown))
+        profit_rate=a["total_profit_rate"], max_drawdown=max_drawdown), user_id)
     return a
 
 

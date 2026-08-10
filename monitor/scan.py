@@ -69,7 +69,7 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
     today = date.today().strftime("%Y-%m-%d")
 
     # 已持仓但不在关注列表里的代码也要取价，才能算对总资产
-    held = [p.code for p in db.get_positions(nonzero=True)]
+    held = db.all_position_codes()
     all_codes = list(dict.fromkeys(watch_codes + held))
 
     logger.info("%s 开始扫描 %d 只关注 + %d 只持仓", today, len(watch_codes), len(held))
@@ -255,11 +255,12 @@ def _mk_signal(stype: str, level: str, name: str, code, reason: str,
 
 
 def _push(result: dict) -> None:
-    """上午、下午逐只广播全部关注ETF；同一时段重复扫描不重复发送。"""
-    from monitor.notification import send_notification
+    """先生成持久化消息，再由独立 Delivery 阶段发送 Telegram。"""
     from monitor.notification import service as notif_service
+    from monitor.notification import message_service
     from monitor.telegram_watch_report import build_watch_report, format_watch_report
-    import time
+    from monitor.instrument_service import instrument_id_for_code
+    from monitor.user_scope import scoped_user_id
 
     active_codes = {
         row["code"] for row in db.get_investment_plans()
@@ -273,24 +274,37 @@ def _push(result: dict) -> None:
     slot = notif_service.current_delivery_slot()
     session = "上午播报" if slot == "am" else "下午播报"
 
-    # type 固定为 watch_report，去重键为 code + 时段；即使没有机会或风险，
-    # 关注列表中的标的也会收到当期状态。
-    candidates = [{
-        "type": "watch_report",
-        "code": item["code"],
-        "item": item,
-    } for item in result.get("items", [])]
-    pushable = notif_service.filter_notifiable(candidates)
-    for index, candidate in enumerate(pushable):
+    user_id = scoped_user_id()
+    business_date = str(result.get("as_of") or "")[:10]
+    group_key = f"market_scan:{business_date}:{slot}"
+    for item in result.get("items", []):
+        code = str(item["code"])
         report = build_watch_report(
-            candidate["item"],
-            dca_plan=plans.get(str(candidate["code"])),
+            item, dca_plan=plans.get(code),
             available_cash=available_cash,
         )
-        if send_notification(format_watch_report(report, session), level="WARNING"):
-            notif_service.mark_sent([candidate])
-        if index < len(pushable) - 1:
-            time.sleep(max(0.0, config.TELEGRAM_MESSAGE_INTERVAL_SECONDS))
+        summary = (
+            f"距近期高点 {report['drawdown']:+.2f}%，{report['suggestion']}"
+            if report.get("drawdown") is not None else report["suggestion"])
+        rendered = message_service.render_template("market_watch_report", {
+            "instrument_name": report["name"], "status": report["status"],
+            "summary": summary, "content": format_watch_report(report, session),
+        })
+        message_service.create_message(
+            user_id=user_id, category="market_alert",
+            scene="daily_market_scan", message_type="market_watch_report",
+            severity="warning", title=rendered["title"],
+            summary=rendered["summary"], content=rendered["content"], payload=report,
+            instrument_id=instrument_id_for_code(code, create=False),
+            group_key=group_key, source_type="market_scan",
+            source_id=business_date,
+            idempotency_key=(
+                f"market_scan:{business_date}:{slot}:{user_id}:{code}:watch_report"),
+            template_code=rendered["template_code"],
+            template_version=rendered["template_version"],
+        )
+    # 外部发送不在消息事务内；失败只留下 delivery 重试，不重新扫描。
+    message_service.deliver_pending_telegram()
 
 
 def _format_companion_message(result: dict, signals: list[dict]) -> str:

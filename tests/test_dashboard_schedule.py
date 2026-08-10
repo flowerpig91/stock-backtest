@@ -7,9 +7,20 @@ from monitor.plan_execution_service import _generate_with_deadlock_retry
 from web.routers.dashboard import (
     _latest_report_per_code, _market_overview, _short_action_label, _today_plan,
 )
+from monitor.services.dashboard_service import _weekly_plan
 
 
 class DashboardScheduleTest(unittest.TestCase):
+    @patch("monitor.plan_execution_service.refresh_execution_statuses", return_value=[])
+    @patch("monitor.plan_execution_service.generate_execution_instances", return_value=[])
+    def test_weekly_plan_passes_dates_as_keywords(self, _generate, refresh):
+        self.assertEqual(_weekly_plan({}), [])
+        args, kwargs = refresh.call_args
+        self.assertEqual(args, ())
+        self.assertIn("start", kwargs)
+        self.assertIn("end", kwargs)
+        self.assertIn("as_of", kwargs)
+
     def test_short_action_label_does_not_return_full_explanation(self):
         self.assertEqual(_short_action_label("wait_for_premium"), "等待溢价")
         self.assertEqual(_short_action_label("enhance"), "条件增强")
@@ -21,7 +32,7 @@ class DashboardScheduleTest(unittest.TestCase):
             "INSERT", {}, RuntimeError(1213, "Deadlock found"))
         insert.side_effect = [deadlock, None]
         from datetime import date
-        _generate_with_deadlock_retry(date(2026, 8, 1), date(2026, 8, 5))
+        _generate_with_deadlock_retry(7, date(2026, 8, 1), date(2026, 8, 5))
         self.assertEqual(insert.call_count, 2)
         sleep.assert_called_once()
 

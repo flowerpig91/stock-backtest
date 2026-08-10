@@ -30,7 +30,7 @@ from monitor import database as db
 from monitor.database.models import TradeLog, PositionSyncLog, Position
 
 
-def deposit(amount: float, date: str | None = None, note: str = "入金",
+def deposit(user_id: int, amount: float, date: str | None = None, note: str = "入金",
             change_type: str = "deposit") -> float:
     """入金，返回现金余额。"""
     if amount <= 0:
@@ -38,17 +38,19 @@ def deposit(amount: float, date: str | None = None, note: str = "入金",
     if change_type not in {"deposit", "income", "transfer_in", "dividend"}:
         raise ValueError("无效的现金流入类型")
     return db.insert_cash(
-        change_type, amount, change_type, date or _today(), note)
+        user_id, change_type, amount, change_type, date or _today(), note)
 
 
-def withdraw(amount: float, date: str | None = None, note: str = "出金") -> float:
+def withdraw(user_id: int, amount: float, date: str | None = None,
+             note: str = "出金") -> float:
     """出金，返回现金余额。"""
     if amount <= 0:
         raise ValueError("出金金额必须为正")
-    return db.insert_cash("withdraw", -amount, "withdraw", date or _today(), note)
+    return db.insert_cash(
+        user_id, "withdraw", -amount, "withdraw", date or _today(), note)
 
 
-def record_trade(code: str, action: str, shares: float, price: float,
+def record_trade(user_id: int, code: str, action: str, shares: float, price: float,
                  fee: float = 0.0, date: str | None = None, note: str = "",
                  plan_execution_id: int | None = None,
                  execution_type: str = "unclassified",
@@ -62,6 +64,8 @@ def record_trade(code: str, action: str, shares: float, price: float,
         {code, action, shares, price, avg_cost, position_shares,
          cash_change, cash_balance, realized_pnl}
     """
+    from monitor.instrument_service import instrument_id_for_code
+    instrument_id = instrument_id_for_code(code)
     action = action.lower()
     if action not in ("buy", "sell"):
         raise ValueError("action 必须是 buy 或 sell")
@@ -75,7 +79,7 @@ def record_trade(code: str, action: str, shares: float, price: float,
         net_amount = round(gross + fee, 2)      # 实际扣款
         cash_change = -net_amount
     else:  # sell
-        current = db.get_position(code)
+        current = db.get_position_by_instrument(user_id, instrument_id)
         if current and shares > current.shares + 1e-9:
             raise ValueError(f"卖出数量 {shares} 超过持仓 {current.shares}（{code}）")
         net_amount = round(gross - fee, 2)       # 实际到账
@@ -87,17 +91,18 @@ def record_trade(code: str, action: str, shares: float, price: float,
                              net_amount=net_amount, note=note,
                              plan_execution_id=plan_execution_id,
                              execution_type=execution_type, source=source,
-                             source_reference=source_reference))
+                             source_reference=source_reference,
+                             instrument_id=instrument_id), user_id)
     # 2) 现金：record_trade 是唯一自动写入口，调用方不用也不该再手工记一笔
-    cash_balance = db.insert_cash(action, cash_change, "trade", date,
+    cash_balance = db.insert_cash(user_id, action, cash_change, "trade", date,
                                   note=f"{action} {code} {shares}@{price}")
     # 3) 重算持仓（唯一写 portfolio 的入口）
-    pos = recalculate_position(code)
+    pos = recalculate_position(user_id, code)
     if plan_execution_id is not None:
         from monitor import investment_budget
         from monitor import plan_execution_service
         execution = plan_execution_service.refresh_execution_status(
-            plan_execution_id, as_of=date)
+            user_id, plan_execution_id, as_of=date)
         if execution and execution.get("budget_id"):
             investment_budget.refresh_actual(int(execution["budget_id"]))
     if action == "buy" and execution_type in {"scheduled_dca", "enhanced_dca"}:
@@ -121,7 +126,7 @@ def record_trade(code: str, action: str, shares: float, price: float,
     }
 
 
-def sync_position(code: str, shares: float, avg_cost: float,
+def sync_position(user_id: int, code: str, shares: float, avg_cost: float,
                   date: str | None = None, note: str = "") -> dict:
     """
     快速同步持仓（模式B）。只插入 position_sync_logs，不直接改 portfolio——
@@ -129,25 +134,31 @@ def sync_position(code: str, shares: float, avg_cost: float,
     """
     if shares < 0 or avg_cost < 0:
         raise ValueError("shares 和 avg_cost 不能为负")
+    from monitor.instrument_service import instrument_id_for_code
+    instrument_id = instrument_id_for_code(code)
     date = date or _today()
     db.insert_position_sync(PositionSyncLog(
         date=date, code=code, shares=shares, avg_cost=avg_cost,
-        source="manual_sync", note=note))
-    return recalculate_position(code)
+        source="manual_sync", note=note,
+        instrument_id=instrument_id), user_id)
+    return recalculate_position(user_id, code)
 
 
-def recalculate_position(code: str) -> dict:
+def recalculate_position(user_id: int, code: str) -> dict:
     """
     portfolio 的唯一写入口。取 position_sync_logs 最新一条作为重放基准
     （没有则从 0 开始），重放该基准之后的 trade_logs，得到最终 shares/avg_cost。
     """
-    latest_sync = db.get_latest_sync(code)
+    from monitor.instrument_service import instrument_id_for_code
+    instrument_id = instrument_id_for_code(code)
+    latest_sync = db.get_latest_sync_by_instrument(user_id, instrument_id)
     if latest_sync:
         shares, cost, since = latest_sync.shares, latest_sync.avg_cost, latest_sync.date
     else:
         shares, cost, since = 0.0, 0.0, None
 
-    trades = db.get_trades(code=code, since=since) if since else db.get_trades(code=code)
+    trades = db.get_trades_by_instrument(
+        user_id, instrument_id, since=since)
     for t in trades:
         if t.action == "buy":
             new_shares = shares + t.shares
@@ -170,18 +181,19 @@ def recalculate_position(code: str) -> dict:
         source_reference = str(trades[-1].id) if trades and trades[-1].id else None
     pos = Position(code=code, shares=round(shares, 4), avg_cost=round(cost, 6),
                    cost_method="weighted", position_source=position_source,
-                   source_as_of=source_as_of, source_reference=source_reference)
-    db.upsert_position(pos)
+                   source_as_of=source_as_of, source_reference=source_reference,
+                   instrument_id=instrument_id)
+    db.upsert_position(pos, user_id)
     return {"code": code, "shares": pos.shares, "avg_cost": pos.avg_cost}
 
 
-def get_positions() -> list[Position]:
+def get_positions(user_id: int) -> list[Position]:
     """当前非零持仓。"""
-    return db.get_positions(nonzero=True)
+    return db.get_positions(user_id, nonzero=True)
 
 
-def get_position(code: str) -> Position | None:
-    return db.get_position(code)
+def get_position(user_id: int, code: str) -> Position | None:
+    return db.get_position(user_id, code)
 
 
 def _today() -> str:

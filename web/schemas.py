@@ -113,17 +113,6 @@ class CheckinIn(BaseModel):
     note: str = ""
 
 
-class WatchlistIn(BaseModel):
-    code: str
-    name: str
-    region: Literal["cn", "us"] = "cn"
-    qdii: bool = False
-    market: str = "A股"
-    type: str = ""
-    index_name: str = ""
-    currency: str = "CNY"
-
-
 class MarketDataBackfillIn(BaseModel):
     """管理员创建 ETF 日线历史回补任务的请求。"""
     symbol: str = Field(min_length=1, max_length=32,

@@ -24,7 +24,7 @@ const saveAuth = (data: any) => {
   localStorage.setItem(USER_KEY, JSON.stringify(data.user))
 }
 
-const http = axios.create({ baseURL: '/api', timeout: 120_000 })
+const http = axios.create({ baseURL: '/api/v1', timeout: 120_000 })
 
 http.interceptors.request.use((cfg) => {
   const t = getToken()
@@ -107,15 +107,16 @@ export const api = {
   setAllocation: (body: object) => put<any>('/asset-allocation', body),
   setCashAllocation: (body: object) => put<any>('/asset-allocation/cash', body),
 
-  watchlist: () => get<any[]>('/watchlist'),
-  addWatchlist: (body: object) => post<any>('/watchlist', body),
-  initializeWatchlist: (code: string, days = 365) =>
-    post<any>(`/watchlist/${code}/initialize`, undefined, { days }),
-  removeWatchlist: (code: string) => http.delete(`/watchlist/${code}`).then((r) => r.data),
-  etfInfo: () => get<any[]>('/etf-info'),
+  watchlist: () => get<any[]>('/user-watchlist'),
+  addWatchlist: (instrumentId: number) => post<any>(`/user-watchlist/${instrumentId}`),
+  initializeWatchlist: (instrumentId: number, days = 365) =>
+    post<any>(`/user-watchlist/${instrumentId}/sync`, undefined, { days }),
+  removeWatchlist: (instrumentId: number) =>
+    http.delete(`/user-watchlist/${instrumentId}`).then((r) => r.data),
+  etf: (code: string) => get<any>(`/etfs/${code}`),
 
   plans: () => get<any>('/plans'),
-  setPlan: (body: object) => put<any>('/plans', body),
+  setPlan: (body: object) => post<any>('/plans', body),
   planExecutions: (params?: object) => get<any[]>('/plan-executions', params),
   checkins: (params?: object) => get<any[]>('/dca-checkin', params),
   addCheckin: (body: object) => post<any>('/dca-checkin', body),

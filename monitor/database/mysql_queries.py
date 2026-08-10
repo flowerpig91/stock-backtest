@@ -96,71 +96,62 @@ def all_etf_info() -> list[EtfInfo]:
 def upsert_etf_info(code: str, name: str, market: str = "A股",
                     typ: str = "", index_name: str = "",
                     currency: str = "CNY", is_qdii: bool = False) -> None:
+    from monitor.instrument_service import instrument_id_for_code
+    instrument_id = instrument_id_for_code(code, name=name)
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO etf_info(code,name,market,type,index_name,currency,is_qdii)"
-            " VALUES(?,?,?,?,?,?,?)"
+            "INSERT INTO etf_info(code,name,market,type,index_name,currency,is_qdii,instrument_id)"
+            " VALUES(?,?,?,?,?,?,?,?)"
             " ON CONFLICT(code) DO UPDATE SET name=excluded.name,"
             " market=excluded.market,type=excluded.type,index_name=excluded.index_name,"
-            " currency=excluded.currency,is_qdii=excluded.is_qdii",
-            (code, name, market, typ, index_name, currency, 1 if is_qdii else 0))
+            " currency=excluded.currency,is_qdii=excluded.is_qdii,"
+            " instrument_id=excluded.instrument_id",
+            (code, name, market, typ, index_name, currency,
+             1 if is_qdii else 0, instrument_id))
 
 
 # ─────────────────────────── watchlist ──────────────────────────────
 
-def get_watchlist() -> list[dict]:
-    with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM watchlist ORDER BY code").fetchall()
-    return [dict(r) for r in rows]
+def get_watchlist(user_id: int | None = None) -> list[dict]:
+    from monitor.user_scope import current_user_id
+    from monitor.watchlist_repository import list_active
+    return list_active(user_id if user_id is not None else current_user_id())
 
 
-def watchlist_codes() -> list[str]:
-    return [r["code"] for r in get_watchlist()]
+def watchlist_codes(user_id: int | None = None) -> list[str]:
+    return list(dict.fromkeys(r["code"] for r in get_watchlist(user_id)))
 
 
-def get_watch_item(code: str) -> dict:
-    with get_conn() as conn:
-        row = conn.execute("SELECT * FROM watchlist WHERE code=?", (code,)).fetchone()
+def get_watch_item(code: str, user_id: int | None = None) -> dict:
+    from monitor.watchlist_repository import get_active, list_active
+    row = (get_active(user_id, code) if user_id is not None else
+           next((item for item in list_active() if item["code"] == code), None))
     if row:
-        d = dict(row)
-        d["qdii"] = bool(d["qdii"])
-        return d
+        return row
     return {"code": code, "name": code, "region": "cn", "qdii": False}
-
-
-def upsert_watchlist_item(code: str, name: str, region: str = "cn",
-                          qdii: bool = False) -> None:
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO watchlist(code,name,region,qdii) VALUES(?,?,?,?)"
-            " ON CONFLICT(code) DO UPDATE SET name=excluded.name,"
-            " region=excluded.region, qdii=excluded.qdii",
-            (code, name, region, 1 if qdii else 0))
-
-
-def remove_watchlist_item(code: str) -> None:
-    with get_conn() as conn:
-        conn.execute("DELETE FROM watchlist WHERE code=?", (code,))
 
 
 # ─────────────────────────── trade_logs ────────────────────────────
 
-def insert_trade(t: TradeLog) -> int:
+def insert_trade(t: TradeLog, user_id: int) -> int:
     with get_conn() as conn:
         cur = conn.execute(
             "INSERT INTO trade_logs("
             "date,code,action,shares,price,gross_amount,fee,net_amount,note,"
-            "plan_execution_id,execution_type,source,source_reference"
-            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "plan_execution_id,execution_type,source,source_reference,user_id,instrument_id"
+            ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (t.date, t.code, t.action, t.shares, t.price, t.gross_amount,
              t.fee, t.net_amount, t.note, t.plan_execution_id, t.execution_type,
-             t.source, t.source_reference))
+             t.source, t.source_reference, user_id, t.instrument_id))
         return cur.lastrowid
 
 
-def get_trades(code: str | None = None, since: str | None = None) -> list[TradeLog]:
+def get_trades(user_id: int | None = None, code: str | None = None,
+               since: str | None = None) -> list[TradeLog]:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     q = "SELECT * FROM trade_logs"
-    conds, params = [], []
+    conds, params = ["user_id=?"], [user_id]
     if code:
         conds.append("code=?")
         params.append(code)
@@ -177,20 +168,35 @@ def get_trades(code: str | None = None, since: str | None = None) -> list[TradeL
 
 # ─────────────────────── position_sync_logs ─────────────────────────
 
-def insert_position_sync(s: PositionSyncLog) -> int:
+def insert_position_sync(s: PositionSyncLog, user_id: int) -> int:
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO position_sync_logs(date,code,shares,avg_cost,source,note)"
-            " VALUES(?,?,?,?,?,?)",
-            (s.date, s.code, s.shares, s.avg_cost, s.source, s.note))
+            "INSERT INTO position_sync_logs("
+            "date,code,shares,avg_cost,source,note,user_id,instrument_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (s.date, s.code, s.shares, s.avg_cost, s.source, s.note,
+             user_id, s.instrument_id))
         return cur.lastrowid
 
 
-def get_latest_sync(code: str) -> PositionSyncLog | None:
+def get_latest_sync(user_id: int | None, code: str) -> PositionSyncLog | None:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM position_sync_logs WHERE code=? ORDER BY date DESC, id DESC LIMIT 1",
-            (code,)).fetchone()
+            "SELECT * FROM position_sync_logs WHERE user_id=? AND code=? "
+            "ORDER BY date DESC, id DESC LIMIT 1",
+            (user_id, code)).fetchone()
+    return PositionSyncLog(**dict(row)) if row else None
+
+
+def get_latest_sync_by_instrument(user_id: int, instrument_id: int) -> PositionSyncLog | None:
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM position_sync_logs "
+            "WHERE user_id=? AND instrument_id=? "
+            "ORDER BY date DESC,id DESC LIMIT 1",
+            (user_id, instrument_id)).fetchone()
     return PositionSyncLog(**dict(row)) if row else None
 
 
@@ -198,34 +204,51 @@ def get_latest_sync(code: str) -> PositionSyncLog | None:
 # 只有 recalculate_position()（position_service.py）能调用 upsert_position，
 # 其余代码只读，不直接改持仓。
 
-def upsert_position(p: Position) -> None:
+def upsert_position(p: Position, user_id: int) -> None:
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO portfolio(code,shares,avg_cost,cost_method,updated_at,"
-            "position_source,source_as_of,source_reference)"
-            " VALUES(?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(code) DO UPDATE SET shares=excluded.shares,"
+            "position_source,source_as_of,source_reference,user_id,instrument_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(user_id,code) DO UPDATE SET shares=excluded.shares,"
             " avg_cost=excluded.avg_cost, cost_method=excluded.cost_method,"
             " updated_at=excluded.updated_at,position_source=excluded.position_source,"
-            " source_as_of=excluded.source_as_of,source_reference=excluded.source_reference",
+            " source_as_of=excluded.source_as_of,source_reference=excluded.source_reference,"
+            " instrument_id=excluded.instrument_id",
             (p.code, p.shares, p.avg_cost, p.cost_method, p.updated_at or _now(),
-             p.position_source, p.source_as_of, p.source_reference))
+             p.position_source, p.source_as_of, p.source_reference, user_id,
+             p.instrument_id))
 
 
-def get_position(code: str) -> Position | None:
+def get_position(user_id: int | None, code: str) -> Position | None:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM portfolio WHERE code=?", (code,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM portfolio WHERE user_id=? AND code=?",
+            (user_id, code)).fetchone()
     return Position(**dict(row)) if row else None
 
 
-def get_positions(nonzero: bool = True) -> list[Position]:
-    q = "SELECT * FROM portfolio"
+def get_positions(user_id: int | None = None, nonzero: bool = True) -> list[Position]:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    q = "SELECT * FROM portfolio WHERE user_id=?"
     if nonzero:
-        q += " WHERE shares > 0"
+        q += " AND shares > 0"
     q += " ORDER BY code"
     with get_conn() as conn:
-        rows = conn.execute(q).fetchall()
+        rows = conn.execute(q, (user_id,)).fetchall()
     return [Position(**dict(r)) for r in rows]
+
+
+def all_position_codes() -> list[str]:
+    """System scheduler projection: expose only distinct held symbols, never amounts."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT code FROM portfolio WHERE shares>0 ORDER BY code"
+        ).fetchall()
+    return [str(row["code"]) for row in rows]
 
 
 # ─────────────────────────── asset_allocation ───────────────────────
@@ -259,33 +282,44 @@ def set_asset_allocation(code: str, target_weight: float, category: str = "",
 
 # ─────────────────────────── account_funds ─────────────────────────
 
-def insert_cash(change_type: str, amount: float, source_type: str,
+def insert_cash(user_id: int, change_type: str, amount: float, source_type: str,
                 date: str | None = None, note: str = "") -> float:
     """记一笔现金变动，返回记账后余额。amount 带符号（流入+ / 流出-）。
     source_type: trade（由 record_trade 自动生成）/ deposit / withdraw / manual_adjust。"""
     date = date or _today()
     with get_conn() as conn:
+        # Lock the stable account-owner row first. Locking only the latest ledger
+        # row does not serialize two concurrent first-ever cash entries.
+        conn.execute("SELECT id FROM users WHERE id=? FOR UPDATE", (user_id,)).fetchone()
         prev = conn.execute(
-            "SELECT balance FROM account_funds ORDER BY id DESC LIMIT 1").fetchone()
+            "SELECT balance FROM account_funds WHERE user_id=? "
+            "ORDER BY id DESC LIMIT 1 FOR UPDATE", (user_id,)).fetchone()
         balance = (prev["balance"] if prev else 0.0) + amount
         conn.execute(
-            "INSERT INTO account_funds(date,change_type,amount,balance,source_type,note)"
-            " VALUES(?,?,?,?,?,?)", (date, change_type, amount, balance, source_type, note))
+            "INSERT INTO account_funds(date,change_type,amount,balance,source_type,note,user_id)"
+            " VALUES(?,?,?,?,?,?,?)",
+            (date, change_type, amount, balance, source_type, note, user_id))
     return balance
 
 
-def get_cash() -> float:
+def get_cash(user_id: int | None = None) -> float:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT balance FROM account_funds ORDER BY id DESC LIMIT 1").fetchone()
+            "SELECT balance FROM account_funds WHERE user_id=? "
+            "ORDER BY id DESC LIMIT 1", (user_id,)).fetchone()
     return row["balance"] if row else 0.0
 
 
-def get_account_funds(start: str | None = None, end: str | None = None,
+def get_account_funds(user_id: int | None = None, start: str | None = None,
+                      end: str | None = None,
                       change_type: str | None = None) -> list[dict]:
     """按日期区间/变动类型查现金台账（月度总结统计当月投入用）。"""
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     q = "SELECT * FROM account_funds"
-    conds, params = [], []
+    conds, params = ["user_id=?"], [user_id]
     if start:
         conds.append("date>=?")
         params.append(start)
@@ -305,59 +339,77 @@ def get_account_funds(start: str | None = None, end: str | None = None,
 
 # ─────────────────────────── snapshots ─────────────────────────────
 
-def insert_snapshot(s: PortfolioSnapshot) -> None:
+def insert_snapshot(s: PortfolioSnapshot, user_id: int) -> None:
     with get_conn() as conn:
         conn.execute(
             "INSERT INTO portfolio_snapshots"
             "(date,total_asset,stock_value,stock_cost,cash,position_ratio,"
-            " profit_loss,profit_rate,max_drawdown)"
-            " VALUES(?,?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(date) DO UPDATE SET total_asset=excluded.total_asset,"
+            " profit_loss,profit_rate,max_drawdown,user_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(user_id,date) DO UPDATE SET total_asset=excluded.total_asset,"
             " stock_value=excluded.stock_value, stock_cost=excluded.stock_cost,"
             " cash=excluded.cash, position_ratio=excluded.position_ratio,"
             " profit_loss=excluded.profit_loss, profit_rate=excluded.profit_rate,"
             " max_drawdown=excluded.max_drawdown",
             (s.date, s.total_asset, s.stock_value, s.stock_cost, s.cash,
-             s.position_ratio, s.profit_loss, s.profit_rate, s.max_drawdown))
+             s.position_ratio, s.profit_loss, s.profit_rate, s.max_drawdown,
+             user_id))
 
 
-def get_snapshots(limit: int = 365) -> list[PortfolioSnapshot]:
+def get_snapshots(user_id: int | None = None,
+                  limit: int = 365) -> list[PortfolioSnapshot]:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM portfolio_snapshots ORDER BY date DESC LIMIT ?",
-            (limit,)).fetchall()
+            "SELECT * FROM portfolio_snapshots WHERE user_id=? "
+            "ORDER BY date DESC LIMIT ?", (user_id, limit)).fetchall()
     return [PortfolioSnapshot(**dict(r)) for r in rows]
 
 
-def get_latest_snapshot() -> PortfolioSnapshot | None:
-    rows = get_snapshots(limit=1)
+def get_latest_snapshot(user_id: int) -> PortfolioSnapshot | None:
+    rows = get_snapshots(user_id, limit=1)
     return rows[0] if rows else None
 
 
-def get_snapshots_range(start: str, end: str) -> list[PortfolioSnapshot]:
+def get_snapshots_range(user_id: int | str, start: str,
+                        end: str | None = None) -> list[PortfolioSnapshot]:
     """按日期区间取快照（升序），月度总结用。"""
+    if end is None:
+        user_id, start, end = None, user_id, start
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id if isinstance(user_id, int) else None)
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM portfolio_snapshots WHERE date>=? AND date<=? ORDER BY date",
-            (start, end)).fetchall()
+            "SELECT * FROM portfolio_snapshots WHERE user_id=? AND date>=? "
+            "AND date<=? ORDER BY date", (user_id, start, end)).fetchall()
     return [PortfolioSnapshot(**dict(r)) for r in rows]
 
 
-def get_snapshot_on_or_before(date: str) -> PortfolioSnapshot | None:
+def get_snapshot_on_or_before(user_id: int | str,
+                              date: str | None = None) -> PortfolioSnapshot | None:
     """取 date 当天或之前最近的一条快照（月初对照点可能不是交易日）。"""
+    if date is None:
+        user_id, date = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id if isinstance(user_id, int) else None)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM portfolio_snapshots WHERE date<=? ORDER BY date DESC LIMIT 1",
-            (date,)).fetchone()
+            "SELECT * FROM portfolio_snapshots WHERE user_id=? AND date<=? "
+            "ORDER BY date DESC LIMIT 1", (user_id, date)).fetchone()
     return PortfolioSnapshot(**dict(row)) if row else None
 
 
-def max_total_asset_before(date: str) -> float:
+def max_total_asset_before(user_id: int | str, date: str | None = None) -> float:
     """截至 date（含）的历史 total_asset 最大值，用于算 max_drawdown。"""
+    if date is None:
+        user_id, date = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id if isinstance(user_id, int) else None)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT MAX(total_asset) AS m FROM portfolio_snapshots WHERE date<=?",
-            (date,)).fetchone()
+            "SELECT MAX(total_asset) AS m FROM portfolio_snapshots "
+            "WHERE user_id=? AND date<=?", (user_id, date)).fetchone()
     return row["m"] if row and row["m"] is not None else 0.0
 
 
@@ -405,66 +457,100 @@ def set_strategy_param(strategy_name: str, param_name: str, value: float) -> Non
 
 # ─────────────────────────── investment_plan ───────────────────────
 
-def get_investment_plans(active_only: bool = False) -> list[dict]:
-    q = ("SELECT code,frequency,normal_amount,boost_ratio,weekday,status,start_date"
+def get_investment_plans(active_only: bool = False,
+                         user_id: int | None = None) -> list[dict]:
+    q = ("SELECT code,instrument_id,frequency,normal_amount,boost_ratio,weekday,status,start_date"
          " FROM investment_plan")
+    conditions = []
+    params = []
+    if user_id is not None:
+        conditions.append("user_id=?")
+        params.append(user_id)
     if active_only:
-        q += " WHERE status != 'disabled'"
+        conditions.append("status != 'disabled'")
+    if conditions:
+        q += " WHERE " + " AND ".join(conditions)
     q += " ORDER BY code"
     with get_conn() as conn:
-        rows = conn.execute(q).fetchall()
+        rows = conn.execute(q, params).fetchall()
     return [dict(r) for r in rows]
 
 
-def get_investment_plan(code: str) -> dict | None:
+def get_investment_plan(code: str, user_id: int | None = None) -> dict | None:
     with get_conn() as conn:
+        sql = ("SELECT code,instrument_id,frequency,normal_amount,boost_ratio,weekday,status,start_date"
+               " FROM investment_plan WHERE code=?")
+        params = [code]
+        if user_id is not None:
+            sql += " AND user_id=?"
+            params.append(user_id)
+        sql += " ORDER BY user_id LIMIT 1"
         row = conn.execute(
-            "SELECT code,frequency,normal_amount,boost_ratio,weekday,status,start_date"
-            " FROM investment_plan WHERE code=?", (code,)).fetchone()
+            sql, params).fetchone()
     return dict(row) if row else None
 
 
 def set_investment_plan(code: str, frequency: str = "weekly",
                         normal_amount: float = 0.0, boost_ratio: float = 1.5,
                         weekday: str | None = None, status: str = "active",
-                        start_date: str | None = None) -> None:
+                        start_date: str | None = None,
+                        user_id: int | None = None) -> None:
     """start_date 传 None 时保留该计划原有的起始日（首次创建则记为今天），
     避免每次改金额都把纪律统计的起点悄悄推后。"""
+    from monitor.instrument_service import instrument_id_for_code
+    instrument_id = instrument_id_for_code(code)
     start_date = start_date or (
-        (get_investment_plan(code) or {}).get("start_date") or _today())
+        (get_investment_plan(code, user_id) or {}).get("start_date") or _today())
     with get_conn() as conn:
+        if user_id is not None:
+            conn.execute(
+                "INSERT INTO investment_plan"
+                "(code,frequency,normal_amount,boost_ratio,weekday,status,start_date,user_id,instrument_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(user_id,code) DO UPDATE SET frequency=excluded.frequency,"
+                " normal_amount=excluded.normal_amount, boost_ratio=excluded.boost_ratio,"
+                " weekday=excluded.weekday, status=excluded.status,"
+                " start_date=excluded.start_date,instrument_id=excluded.instrument_id",
+                (code, frequency, normal_amount, boost_ratio, weekday, status,
+                 start_date, user_id, instrument_id))
+            return
         conn.execute(
             "INSERT INTO investment_plan"
-            "(code,frequency,normal_amount,boost_ratio,weekday,status,start_date)"
-            " VALUES(?,?,?,?,?,?,?)"
+            "(code,frequency,normal_amount,boost_ratio,weekday,status,start_date,instrument_id)"
+            " VALUES(?,?,?,?,?,?,?,?)"
             " ON CONFLICT(code) DO UPDATE SET frequency=excluded.frequency,"
             " normal_amount=excluded.normal_amount, boost_ratio=excluded.boost_ratio,"
             " weekday=excluded.weekday, status=excluded.status,"
-            " start_date=excluded.start_date",
-            (code, frequency, normal_amount, boost_ratio, weekday, status, start_date))
+            " start_date=excluded.start_date,instrument_id=excluded.instrument_id",
+            (code, frequency, normal_amount, boost_ratio, weekday, status,
+             start_date, instrument_id))
 
 
-def delete_investment_plan(code: str) -> bool:
+def delete_investment_plan(code: str, user_id: int | None = None) -> bool:
     """只删除计划配置；执行实例、交易和持仓属于历史事实，必须保留。"""
     with get_conn() as conn:
         cursor = conn.execute(
-            "DELETE FROM investment_plan WHERE code=?", (code,))
+            "DELETE FROM investment_plan WHERE code=?" +
+            (" AND user_id=?" if user_id is not None else ""),
+            (code, user_id) if user_id is not None else (code,))
         return cursor.rowcount > 0
 
 
 # ─────────────────────────── dca_checkin ────────────────────────────
 
-def insert_checkin(date: str, code: str, status: str = "DONE", note: str = "") -> int:
+def insert_checkin(user_id: int, date: str, code: str,
+                   status: str = "DONE", note: str = "") -> int:
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO dca_checkin(date,code,status,note) VALUES(?,?,?,?)",
-            (date, code, status, note))
+            "INSERT INTO dca_checkin(date,code,status,note,user_id) VALUES(?,?,?,?,?)",
+            (date, code, status, note, user_id))
         return cur.lastrowid
 
 
-def get_checkins(code: str | None = None, since: str | None = None) -> list[dict]:
+def get_checkins(user_id: int, code: str | None = None,
+                 since: str | None = None) -> list[dict]:
     q = "SELECT * FROM dca_checkin"
-    conds, params = [], []
+    conds, params = ["user_id=?"], [user_id]
     if code:
         conds.append("code=?")
         params.append(code)

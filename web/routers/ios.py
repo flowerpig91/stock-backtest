@@ -44,6 +44,9 @@ class NotificationPreferencesIn(BaseModel):
     apns_enabled: bool = True
     morning_enabled: bool = True
     afternoon_enabled: bool = True
+    market_alert_enabled: bool = True
+    plan_reminder_enabled: bool = True
+    system_enabled: bool = True
     timezone: str = Field(default="Asia/Shanghai", min_length=1, max_length=64)
 
 
@@ -52,7 +55,9 @@ def _preferences(row: NotificationPreferenceOrm | None, user_id: int) -> dict:
         return {
             "user_id": user_id, "telegram_enabled": True,
             "apns_enabled": True, "morning_enabled": True,
-            "afternoon_enabled": True, "timezone": "Asia/Shanghai",
+            "afternoon_enabled": True, "market_alert_enabled": True,
+            "plan_reminder_enabled": True, "system_enabled": True,
+            "timezone": "Asia/Shanghai",
         }
     return {
         "user_id": row.user_id,
@@ -60,6 +65,9 @@ def _preferences(row: NotificationPreferenceOrm | None, user_id: int) -> dict:
         "apns_enabled": bool(row.apns_enabled),
         "morning_enabled": bool(row.morning_enabled),
         "afternoon_enabled": bool(row.afternoon_enabled),
+        "market_alert_enabled": bool(row.market_alert_enabled),
+        "plan_reminder_enabled": bool(row.plan_reminder_enabled),
+        "system_enabled": bool(row.system_enabled),
         "timezone": row.timezone,
     }
 
@@ -167,6 +175,9 @@ def set_notification_preferences(
         row.apns_enabled = int(body.apns_enabled)
         row.morning_enabled = int(body.morning_enabled)
         row.afternoon_enabled = int(body.afternoon_enabled)
+        row.market_alert_enabled = int(body.market_alert_enabled)
+        row.plan_reminder_enabled = int(body.plan_reminder_enabled)
+        row.system_enabled = int(body.system_enabled)
         row.timezone = body.timezone
         row.updated_at = _now()
         session.flush()

@@ -91,24 +91,34 @@ class TelegramWatchReportTests(unittest.TestCase):
     @patch("monitor.telegram_watch_report.format_watch_report",
            side_effect=lambda report, session: report["symbol"])
     @patch("monitor.telegram_watch_report.build_watch_report",
-           side_effect=lambda item, **kwargs: {"symbol": item["code"]})
-    @patch("monitor.notification.service.mark_sent")
-    @patch("monitor.notification.service.filter_notifiable",
-           side_effect=lambda rows: rows)
+           side_effect=lambda item, **kwargs: {
+               "symbol": item["code"], "name": item["code"],
+               "status": "正常定投", "drawdown": -5.0,
+               "suggestion": "保持观察"})
+    @patch("monitor.notification.message_service.deliver_pending_telegram")
+    @patch("monitor.notification.message_service.create_message")
+    @patch("monitor.notification.message_service.render_template", return_value={
+        "template_code": "market_watch_report", "template_version": 1,
+        "title": "标题", "summary": "摘要", "content": "正文"})
+    @patch("monitor.instrument_service.instrument_id_for_code", return_value=8)
     @patch("monitor.notification.service.current_delivery_slot", return_value="am")
-    @patch("monitor.notification.send_notification", return_value=True)
-    @patch("monitor.config.TELEGRAM_MESSAGE_INTERVAL_SECONDS", 0)
     def test_all_watch_items_are_sent_one_message_each(
-        self, send, _slot, _filter, mark, _build, _format,
+        self, _slot, _instrument, _render, create, deliver, _build, _format,
     ):
-        with patch("monitor.scan.db.get_investment_plans", return_value=[]):
-            _push({
-                "items": [{"code": "510300"}, {"code": "513050"}, {"code": "513650"}],
-                "dca_plan": [],
-                "cash_plan": {"available_cash": 10000},
-            })
-        self.assertEqual(send.call_count, 3)
-        self.assertEqual(mark.call_count, 3)
+        from monitor.user_scope import bind_user_id, reset_user_id
+        token = bind_user_id(7)
+        try:
+            with patch("monitor.scan.db.get_investment_plans", return_value=[]):
+                _push({
+                    "as_of": "2026-08-10", "items": [
+                        {"code": "510300"}, {"code": "513050"},
+                        {"code": "513650"}],
+                    "dca_plan": [], "cash_plan": {"available_cash": 10000},
+                })
+        finally:
+            reset_user_id(token)
+        self.assertEqual(create.call_count, 3)
+        deliver.assert_called_once()
 
 
 @unittest.skipUnless(

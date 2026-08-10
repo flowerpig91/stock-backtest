@@ -259,7 +259,7 @@ def opportunities(user_id: int, limit: int = 100) -> dict:
         items = []
         for market, decision in rows:
             info = db.get_etf_info(market.code)
-            position = db.get_position(market.code)
+            position = db.get_position(None, market.code)
             plan = db.get_investment_plan(market.code)
             watch = db.get_watch_item(market.code) if market.code in watched_codes else None
             items.append({
@@ -370,6 +370,10 @@ def observation_detail(user_id: int, code: str) -> dict | None:
     if current is None:
         return None
 
+    from monitor.market_data.chart_service import observation_chart
+    info = db.get_etf_info(code)
+    instrument_id = getattr(info, "instrument_id", None) if info else None
+
     period_labels = {
         "60d": "60日", "120d": "120日", "250d": "250日", "52w": "52周",
     }
@@ -437,12 +441,12 @@ def observation_detail(user_id: int, code: str) -> dict | None:
                    if row.get("target_type") == "etf"
                    and row.get("target_key") == code), None)
     today = date.today().isoformat()
-    positions = db.get_positions(nonzero=True)
+    positions = db.get_positions(user_id, nonzero=True)
     prices = {
         row.code: db.get_price_on_or_before(row.code, today) or row.avg_cost
         for row in positions
     }
-    assets = asset_calculator.calculate(prices)
+    assets = asset_calculator.calculate(user_id, prices)
     position = next((row for row in assets.get("positions", [])
                      if row.get("code") == code), None)
     target_amount = (
@@ -488,6 +492,8 @@ def observation_detail(user_id: int, code: str) -> dict | None:
             "cash_status": cash_status.get("cash_status_label"),
         },
         "history": opportunity_history(user_id, code, limit=30)["items"],
+        "market_chart": (
+            observation_chart(int(instrument_id)) if instrument_id else None),
         "observation_source": "etf_opportunity_snapshot",
     }
 

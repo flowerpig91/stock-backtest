@@ -18,13 +18,14 @@ def _validation(call):
 
 
 @router.get("/positions")
-def list_positions() -> dict:
-    return service.list_positions()
+def list_positions(user: UserOrm = Depends(deps.current_user)) -> dict:
+    return service.list_positions(user.id)
 
 
 @router.get("/asset-analytics")
-def get_asset_analytics(months: int = Query(default=12, ge=1, le=60)) -> dict:
-    return service.get_asset_analytics(months)
+def get_asset_analytics(months: int = Query(default=12, ge=1, le=60),
+                        user: UserOrm = Depends(deps.current_user)) -> dict:
+    return service.get_asset_analytics(user.id, months)
 
 
 @router.get("/cash-flows")
@@ -33,8 +34,9 @@ def list_cash_flows(
     end: str | None = None,
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
+    user: UserOrm = Depends(deps.current_user),
 ) -> dict:
-    return service.list_cash_flows(start, end, limit, offset)
+    return service.list_cash_flows(user.id, start, end, limit, offset)
 
 
 @router.post("/trades")
@@ -47,8 +49,9 @@ def create_trade(body: TradeIn, user: UserOrm = Depends(deps.current_user)) -> d
 def list_trades(
     code: str | None = None,
     limit: int = Query(default=200, ge=1, le=1000),
+    user: UserOrm = Depends(deps.current_user),
 ) -> list[dict]:
-    return service.list_trades(code, limit)
+    return service.list_trades(user.id, code, limit)
 
 
 @router.get("/trades/paged")
@@ -56,14 +59,18 @@ def list_trades_paged(
     code: str | None = None,
     limit: int = Query(default=30, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    user: UserOrm = Depends(deps.current_user),
 ) -> dict:
-    return service.list_trades_paged(code, limit, offset)
+    return service.list_trades_paged(user.id, code, limit, offset)
 
 
 @router.patch("/trades/{trade_id}/plan-execution")
 @transactional
-def link_trade_to_plan(trade_id: int, body: TradePlanLinkIn) -> dict:
-    return _validation(lambda: service.link_trade_to_plan(trade_id, body))
+def link_trade_to_plan(
+    trade_id: int, body: TradePlanLinkIn,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    return _validation(lambda: service.link_trade_to_plan(user.id, trade_id, body))
 
 
 @router.post("/positions/{code}/sync")
@@ -76,21 +83,23 @@ def sync_position(
 
 
 @router.get("/positions/{code}/sync-logs")
-def list_sync_logs(code: str) -> list[dict]:
-    return service.list_sync_logs(code)
+def list_sync_logs(code: str, user: UserOrm = Depends(deps.current_user)) -> list[dict]:
+    return service.list_sync_logs(user.id, code)
 
 
 @router.post("/cash")
 @transactional
-def change_cash(body: CashIn) -> dict:
-    return _validation(lambda: service.change_cash(body))
+def change_cash(body: CashIn, user: UserOrm = Depends(deps.current_user)) -> dict:
+    return _validation(lambda: service.change_cash(user.id, body))
 
 
 @router.get("/cash")
-def get_cash(start: str | None = None, end: str | None = None) -> dict:
-    return service.get_cash(start, end)
+def get_cash(start: str | None = None, end: str | None = None,
+             user: UserOrm = Depends(deps.current_user)) -> dict:
+    return service.get_cash(user.id, start, end)
 
 
 @router.get("/snapshots")
-def list_snapshots(limit: int = Query(default=90, ge=1, le=1000)) -> list[dict]:
-    return service.list_snapshots(limit)
+def list_snapshots(limit: int = Query(default=90, ge=1, le=1000),
+                   user: UserOrm = Depends(deps.current_user)) -> list[dict]:
+    return service.list_snapshots(user.id, limit)

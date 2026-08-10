@@ -41,33 +41,56 @@ def popular_etfs(
 
 @router.get("/etfs/{code}")
 def etf_detail(code: str, user: UserOrm = Depends(deps.current_user)) -> dict:
+    """查询 ETF 基础资料；优先公共本地目录，未命中时由 BaoStock 等数据源补录。"""
     result = service.get_etf(user.id, code)
     if result is None:
         raise HTTPException(404, "ETF 不存在")
     return result
 
 
-@router.post("/user-watchlist/{code}")
-@transactional
+@router.get("/user-watchlist")
+def list_user_watchlist(user: UserOrm = Depends(deps.current_user)) -> list[dict]:
+    from monitor.services.watchlist_service import list_watchlist
+    return list_watchlist(user.id)
+
+
+@router.post("/user-watchlist/{instrument_id}")
 def add_user_watchlist(
-    code: str,
+    instrument_id: int,
     user: UserOrm = Depends(deps.current_user),
 ) -> dict:
-    result = service.add_user_watchlist(user.id, code)
+    result = service.add_user_watchlist(user.id, instrument_id)
     if result is None:
         raise HTTPException(404, "ETF Catalog 中不存在该标的")
     return result
 
 
-@router.delete("/user-watchlist/{code}")
-@transactional
+@router.delete("/user-watchlist/{instrument_id}")
 def remove_user_watchlist(
-    code: str,
+    instrument_id: int,
     user: UserOrm = Depends(deps.current_user),
 ) -> dict:
-    if not service.remove_user_watchlist(user.id, code):
+    if not service.remove_user_watchlist(user.id, instrument_id):
         raise HTTPException(404, "该 ETF 尚未关注")
-    return {"removed": code, "note": "计划、交易和持仓均已保留"}
+    return {"removed_instrument_id": instrument_id,
+            "note": "计划、交易和持仓均已保留"}
+
+
+@router.post("/user-watchlist/{instrument_id}/sync")
+def sync_user_watchlist(
+    instrument_id: int,
+    days: int = Query(default=365, ge=30, le=365),
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    from monitor.instrument_service import code_for_instrument_id
+    from monitor.services.watchlist_service import initialize_watchlist_data
+    code = code_for_instrument_id(instrument_id)
+    if code is None:
+        raise HTTPException(404, "ETF 不存在")
+    try:
+        return initialize_watchlist_data(user.id, code, days)
+    except NotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
 
 
 @router.get("/portfolio")

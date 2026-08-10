@@ -1,13 +1,21 @@
 """FastAPI authentication dependencies."""
 from __future__ import annotations
 
+from collections.abc import AsyncGenerator
+
 from fastapi import Depends, Header, HTTPException, status
 from monitor import auth
 from monitor.database.orm_models import UserOrm
 
 
-def current_user(authorization: str | None = Header(default=None)) -> UserOrm:
-    """Resolve and validate the current Bearer access token."""
+async def current_user(
+    authorization: str | None = Header(default=None),
+) -> AsyncGenerator[UserOrm, None]:
+    """解析当前用户，并在同一个 ASGI Task 上绑定和清理用户作用域。
+
+    必须使用 async generator。同步 yield 依赖可能由 FastAPI 在线程池的不同
+    Context 中进入和退出，ContextVar Token 不能跨 Context reset。
+    """
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -25,7 +33,12 @@ def current_user(authorization: str | None = Header(default=None)) -> UserOrm:
             detail="登录已过期，请重新登录",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return user
+    from monitor.user_scope import bind_user_id, reset_user_id
+    token = bind_user_id(int(user.id))
+    try:
+        yield user
+    finally:
+        reset_user_id(token)
 
 
 def token_required(user: UserOrm = Depends(current_user)) -> UserOrm:

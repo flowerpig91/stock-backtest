@@ -14,11 +14,12 @@ from web.schemas import PlanStatusIn
 
 class PlanOverviewTests(unittest.TestCase):
     @patch("monitor.services.plan_service.snapshot_service.invalidate_dashboard")
+    @patch("monitor.instrument_service.code_for_instrument_id", return_value="510300")
     @patch("monitor.services.plan_service.db.get_etf_info")
     @patch("monitor.services.plan_service.db.set_investment_plan")
     @patch("monitor.services.plan_service.db.get_investment_plan")
     def test_plan_can_pause_and_resume_without_replacing_configuration(
-        self, get_plan, set_plan, etf, invalidate,
+        self, get_plan, set_plan, etf, _resolve, invalidate,
     ) -> None:
         get_plan.side_effect = [
             {"code": "510300", "frequency": "weekly", "normal_amount": 1500,
@@ -31,7 +32,7 @@ class PlanOverviewTests(unittest.TestCase):
         etf.return_value = SimpleNamespace(name="沪深300ETF")
 
         result = set_plan_status(
-            "510300", PlanStatusIn(status="paused"),
+            88, PlanStatusIn(status="paused"),
             SimpleNamespace(id=7),
         )
 
@@ -42,12 +43,13 @@ class PlanOverviewTests(unittest.TestCase):
 
     @patch("monitor.services.plan_service.snapshot_service.invalidate_dashboard")
     @patch("monitor.services.plan_service.db.delete_investment_plan", return_value=True)
+    @patch("monitor.instrument_service.code_for_instrument_id", return_value="510300")
     def test_delete_plan_preserves_history_contract(
-        self, delete, invalidate,
+        self, _resolve, delete, invalidate,
     ) -> None:
-        result = delete_plan("510300", SimpleNamespace(id=7))
+        result = delete_plan(88, SimpleNamespace(id=7))
 
-        delete.assert_called_once_with("510300")
+        delete.assert_called_once_with("510300", 7)
         invalidate.assert_called_once_with(7)
         self.assertEqual(result["removed"], "510300")
         self.assertIn("历史已保留", result["note"])
@@ -68,7 +70,7 @@ class PlanOverviewTests(unittest.TestCase):
             SimpleNamespace(code="510300", name="沪深300ETF")]
         scheduled.return_value = [date.today()]
 
-        result = list_plans()
+        result = list_plans(SimpleNamespace(id=7))
 
         self.assertEqual(result["plans"][0]["name"], "沪深300ETF")
         self.assertEqual(
@@ -104,7 +106,7 @@ class PlanOverviewTests(unittest.TestCase):
              "planned_amount": 1500, "actual_amount": 0},
         ]
 
-        result = get_plan_overview(months=1)
+        result = get_plan_overview(months=1, user=SimpleNamespace(id=7))
 
         self.assertEqual(result["plan_counts"]["active"], 2)
         self.assertEqual(result["contribution"]["weekly_base_amount"], 1500)
@@ -121,7 +123,7 @@ class PlanOverviewTests(unittest.TestCase):
            return_value=[])
     @patch("monitor.services.plan_service.db.get_investment_plans", return_value=[])
     def test_empty_overview_has_no_fake_rate(self, *_mocks) -> None:
-        result = get_plan_overview(months=1)
+        result = get_plan_overview(months=1, user=SimpleNamespace(id=7))
 
         self.assertEqual(result["data_status"], "empty")
         self.assertEqual(result["health_status"], "empty")

@@ -63,14 +63,14 @@ async function load() {
 
 const dlg = ref(false)
 const form = reactive({
-  code: '', frequency: 'weekly', normal_amount: 0, boost_ratio: 1.5,
+  instrument_id: null as number | null, code: '', frequency: 'weekly', normal_amount: 0, boost_ratio: 1.5,
   weekday: 'mon', status: 'active', start_date: null as string | null,
 })
 
 function openEdit(row?: any) {
   Object.assign(form, row
     ? { ...row }
-    : { code: '', frequency: 'weekly', normal_amount: 0, boost_ratio: 1.5,
+    : { instrument_id: null, code: '', frequency: 'weekly', normal_amount: 0, boost_ratio: 1.5,
         weekday: 'mon', status: 'active', start_date: today() })
   dlg.value = true
 }
@@ -82,7 +82,9 @@ async function submit() {
   }
   submitting.value = true
   try {
-    await api.setPlan({ ...form })
+    const instrumentId = form.instrument_id ?? (await api.etf(form.code)).instrument_id
+    const { code: _code, ...payload } = form
+    await api.setPlan({ ...payload, instrument_id: instrumentId })
     ElMessage.success('已保存')
     dlg.value = false
     await load()
@@ -260,7 +262,7 @@ onMounted(load)
     <el-dialog v-model="dlg" title="定投计划" width="460px">
       <el-form :model="form" label-width="96px">
         <el-form-item label="标的代码">
-          <el-input v-model="form.code" placeholder="如 510300" />
+          <el-input v-model="form.code" :disabled="Boolean(form.instrument_id)" placeholder="如 510300" />
         </el-form-item>
         <el-form-item label="频率">
           <el-radio-group v-model="form.frequency">

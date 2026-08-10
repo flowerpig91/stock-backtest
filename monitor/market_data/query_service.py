@@ -48,7 +48,24 @@ class MarketDataQueryService:
             quote = self.get_latest_quote(code)
             if quote and quote.get("price") is not None:
                 return float(quote["price"])
-        return db.get_price_on_or_before(code, as_of)
+        legacy_price = db.get_price_on_or_before(code, as_of)
+        if legacy_price is not None:
+            return float(legacy_price)
+        fact = self.get_daily_close_on_or_before(code, as_of)
+        return float(fact["close"]) if fact else None
+
+    def get_daily_close_on_or_before(self, code: str, as_of: str) -> dict | None:
+        """Read the canonical daily fact used when no fresher quote is available."""
+        from monitor.market_data import repository
+        from monitor.market_data.sync_service import _exchange_for, normalize_market
+        info = db.get_etf_info(code)
+        watch = db.get_watch_item(code)
+        market = normalize_market(
+            info.market if info else "CN")
+        instrument = repository.find_instrument(
+            market, _exchange_for(market, code), code)
+        return repository.latest_daily_bar(
+            instrument.instrument_id, as_of) if instrument else None
 
     def get_daily_bars_frame(self, symbol: str, market: str, start_date: str,
                              end_date: str, adjustment=None):
@@ -81,7 +98,7 @@ class MarketDataQueryService:
         info = db.get_etf_info(code)
         watch = db.get_watch_item(code)
         market = normalize_market(
-            info.market if info else (watch.get("region") if watch else "CN"))
+            info.market if info else "CN")
         instrument = repository.find_instrument(
             market, _exchange_for(market, code), code)
         return repository.latest_valuation(instrument.instrument_id, as_of) \

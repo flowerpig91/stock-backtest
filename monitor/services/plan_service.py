@@ -29,7 +29,7 @@ def _shift_month(value: _date, offset: int) -> _date:
     return _date(index // 12, index % 12 + 1, 1)
 
 
-def get_plan_overview(months: int = 6) -> dict:
+def get_plan_overview(months: int, user_id: int) -> dict:
     """计划页的服务端权威汇总。
 
     执行率只统计已经结算且需要用户执行的周期；规则等待和未来实例不进入
@@ -41,13 +41,13 @@ def get_plan_overview(months: int = 6) -> dict:
     first_month = _shift_month(today.replace(day=1), -(months - 1))
     trend_end = today.isoformat()
     execution_service.generate_execution_instances(
-        first_month.isoformat(), trend_end)
+        user_id, first_month.isoformat(), trend_end)
     execution_service.refresh_execution_statuses(
-        start=first_month.isoformat(), end=trend_end)
+        user_id, start=first_month.isoformat(), end=trend_end)
     executions = execution_service.list_execution_instances(
-        start=first_month.isoformat(), end=trend_end)
+        user_id, start=first_month.isoformat(), end=trend_end)
 
-    plans = db.get_investment_plans()
+    plans = db.get_investment_plans(user_id=user_id)
     active = [row for row in plans if row.get("status") == "active"]
     paused = [row for row in plans if row.get("status") == "paused"]
     disabled = [row for row in plans if row.get("status") == "disabled"]
@@ -139,15 +139,15 @@ def get_plan_overview(months: int = 6) -> dict:
     }
 
 
-def list_plans() -> dict:
+def list_plans(user_id: int) -> dict:
     from monitor.strategy import cash_defense
     from monitor.discipline import is_plan_due_on
     from monitor import plan_execution_service as execution_service
 
     today = _date.today()
-    plans = db.get_investment_plans()
+    plans = db.get_investment_plans(user_id=user_id)
     names = {item.code: item.name for item in db.all_etf_info()}
-    first_dates = execution_service.first_execution_dates()
+    first_dates = execution_service.first_execution_dates(user_id)
     for plan in plans:
         plan["name"] = names.get(plan["code"], plan["code"])
         plan["can_checkin_today"] = is_plan_due_on(plan, today)
@@ -170,12 +170,26 @@ def list_plans() -> dict:
 
 
 @transactional
-def set_plan(body: PlanIn, user_id: int) -> dict:
+def _set_plan_core(body: PlanIn, user_id: int) -> dict:
     db.set_investment_plan(body.code, body.frequency, body.normal_amount,
                            body.boost_ratio, body.weekday, body.status,
-                           body.start_date)
+                           body.start_date, user_id)
+    from monitor.instrument_service import instrument_id_for_code
+    from monitor.watchlist_repository import ensure_active
+    instrument_id = instrument_id_for_code(body.code)
+    relation = ensure_active(user_id, instrument_id)
+    result = _with_plan_name(db.get_investment_plan(body.code, user_id))
+    result["watchlist"] = {
+        "status": "active", "created": relation["created"],
+        "restored": relation["restored"],
+    }
+    return result
+
+
+def set_plan(body: PlanIn, user_id: int) -> dict:
+    """提交计划核心事务后再调度行情，外围失败不会回滚用户计划。"""
+    result = _set_plan_core(body, user_id)
     snapshot_service.invalidate_dashboard(user_id)
-    result = _with_plan_name(db.get_investment_plan(body.code))
     if body.status == "active":
         try:
             from monitor.market_data.sync_service import submit_code_daily_sync
@@ -196,7 +210,7 @@ def set_plan_status(
     body: PlanStatusIn,
     user_id: int,
 ) -> dict:
-    plan = db.get_investment_plan(code)
+    plan = db.get_investment_plan(code, user_id)
     if plan is None:
         raise NotFoundError("投资计划不存在")
     db.set_investment_plan(
@@ -207,9 +221,10 @@ def set_plan_status(
         weekday=plan["weekday"],
         status=body.status,
         start_date=plan["start_date"],
+        user_id=user_id,
     )
     snapshot_service.invalidate_dashboard(user_id)
-    return _with_plan_name(db.get_investment_plan(code))
+    return _with_plan_name(db.get_investment_plan(code, user_id))
 
 
 @transactional
@@ -217,7 +232,7 @@ def delete_plan(
     code: str,
     user_id: int,
 ) -> dict:
-    if not db.delete_investment_plan(code):
+    if not db.delete_investment_plan(code, user_id):
         raise NotFoundError("投资计划不存在")
     snapshot_service.invalidate_dashboard(user_id)
     return {
@@ -227,6 +242,7 @@ def delete_plan(
 
 
 def list_plan_executions(
+    user_id: int,
     start: str | None = None,
     end: str | None = None,
     code: str | None = None,
@@ -239,12 +255,12 @@ def list_plan_executions(
     today = _date.today()
     start = start or f"{today.year}-01-01"
     end = end or today.strftime("%Y-%m-%d")
-    execution_service.generate_execution_instances(start, end)
-    execution_service.refresh_execution_statuses(start=start, end=end)
+    execution_service.generate_execution_instances(user_id, start, end)
+    execution_service.refresh_execution_statuses(user_id, start=start, end=end)
     executions = execution_service.list_execution_instances(
-        start=start, end=end, code=code, status=status)
+        user_id, start=start, end=end, code=code, status=status)
     trades_by_execution: dict[int, list[dict]] = {}
-    for trade in db.get_trades(code=code):
+    for trade in db.get_trades(user_id, code=code):
         if trade.plan_execution_id is not None:
             trades_by_execution.setdefault(trade.plan_execution_id, []).append(
                 asdict(trade))
@@ -288,12 +304,13 @@ def list_plan_executions(
     return executions
 
 
-def list_checkins(code: str | None = None, since: str | None = None) -> list[dict]:
-    return db.get_checkins(code=code, since=since)
+def list_checkins(user_id: int, code: str | None = None,
+                  since: str | None = None) -> list[dict]:
+    return db.get_checkins(user_id, code=code, since=since)
 
 
 @transactional
-def create_checkin(body: CheckinIn) -> dict:
+def create_checkin(user_id: int, body: CheckinIn) -> dict:
     """打卡。三态区分"已完成/按建议主动跳过/未标记"，
     避免把"忘了记录"直接判成"没执行"影响纪律评分。"""
     from monitor.discipline import is_plan_due_on
@@ -303,11 +320,35 @@ def create_checkin(body: CheckinIn) -> dict:
     if date_text != today.strftime("%Y-%m-%d"):
         raise ValidationError("只能在当天的定投执行日打卡")
 
-    plan = db.get_investment_plan(body.code)
+    plan = db.get_investment_plan(body.code, user_id)
     if not plan:
         raise NotFoundError("该标的没有定投计划")
     if not is_plan_due_on(plan, today):
         raise ValidationError("今天不是该标的的定投执行日，不能打卡")
 
-    cid = db.insert_checkin(date_text, body.code, body.status, body.note)
+    cid = db.insert_checkin(user_id, date_text, body.code, body.status, body.note)
+    from monitor.notification import message_service
+    from monitor.instrument_service import instrument_id_for_code
+    info = db.get_etf_info(body.code)
+    name = info.name if info else body.code
+    status_label = "执行成功" if body.status == "DONE" else "已按建议跳过"
+    summary = (f"{date_text} 的定投计划已记录为{status_label}。"
+               + (f" 备注：{body.note}" if body.note else ""))
+    rendered = message_service.render_template("plan_checkin", {
+        "instrument_name": name, "status_label": status_label,
+        "summary": summary, "content": summary,
+    })
+    message_service.create_message(
+        user_id=user_id, category="plan_reminder", scene="plan_execution",
+        message_type="plan_checkin", severity="info",
+        title=rendered["title"], summary=rendered["summary"],
+        content=rendered["content"], payload={
+            "symbol": body.code, "name": name, "date": date_text,
+            "status": body.status, "note": body.note,
+        }, instrument_id=instrument_id_for_code(body.code, create=False),
+        group_key=f"plan_execution:{date_text}", source_type="dca_checkin",
+        source_id=str(cid), idempotency_key=f"dca_checkin:{user_id}:{cid}",
+        template_code=rendered["template_code"],
+        template_version=rendered["template_version"],
+    )
     return {"id": cid, "date": date_text, "code": body.code, "status": body.status}

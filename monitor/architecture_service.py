@@ -11,7 +11,7 @@ from monitor.database.orm_base import session_scope
 from monitor.database.orm_models import (
     AssetAllocationOrm, BenchmarkCatalogOrm, CashPlanOrm, EtfCatalogOrm,
     EtfInfoOrm, InvestmentPlanOrm, PortfolioAllocationV2Orm,
-    UserPortfolioOrm, WatchlistOrm,
+    UserPortfolioOrm,
 )
 from monitor import snapshot_service
 from monitor.services import dashboard_service
@@ -35,6 +35,11 @@ def sync_catalog_from_legacy() -> int:
     synced = 0
     with session_scope() as session:
         for legacy in session.scalars(select(EtfInfoOrm)).all():
+            from monitor.instrument_service import ensure_cn_etf
+            instrument = ensure_cn_etf(
+                legacy.code, name=legacy.name or legacy.code,
+                currency=legacy.currency or "CNY")
+            legacy.instrument_id = instrument.instrument_id
             benchmark_id = None
             if legacy.index_name:
                 code = _benchmark_code(legacy.index_name)
@@ -58,6 +63,7 @@ def sync_catalog_from_legacy() -> int:
                 )
                 session.add(row)
             row.name = legacy.name or legacy.code
+            row.instrument_id = instrument.instrument_id
             row.benchmark_id = benchmark_id
             row.index_name = legacy.index_name
             row.market = legacy.market
@@ -99,76 +105,156 @@ def search_etfs(user_id: int, query: str = "", limit: int = 20,
             statement = statement.where(EtfCatalogOrm.type.like("%商品%"))
         rows = session.scalars(statement.order_by(EtfCatalogOrm.code).limit(limit)).all()
         watched = set(session.execute(text(
-            "SELECT code FROM watchlist WHERE user_id=:user_id"
+            "SELECT instrument_id FROM user_watchlist "
+            "WHERE user_id=:user_id AND status='active'"
         ), {"user_id": user_id}).scalars().all())
         planned = set(session.execute(text(
-            "SELECT code FROM investment_plan WHERE user_id=:user_id"
+            "SELECT instrument_id FROM investment_plan WHERE user_id=:user_id"
         ), {"user_id": user_id}).scalars().all())
         held = set(session.execute(text(
-            "SELECT code FROM portfolio WHERE user_id=:user_id AND shares>0"
+            "SELECT instrument_id FROM portfolio WHERE user_id=:user_id AND shares>0"
         ), {"user_id": user_id}).scalars().all())
         return [_catalog_dict(
-            row, session, row.code in watched, row.code in planned, row.code in held)
+            row, session, row.instrument_id in watched,
+            row.instrument_id in planned, row.instrument_id in held)
                 for row in rows]
 
 
-def add_user_watchlist(user_id: int, code: str) -> dict | None:
-    """App 只提交 Catalog code；名称、区域和 QDII 属性由服务端复制。"""
+def add_user_watchlist(user_id: int, instrument_id: int) -> dict | None:
+    """App 只提交内部标的 ID；公共资料由 Catalog 负责。"""
     sync_catalog_from_legacy()
     with session_scope() as session:
-        catalog = session.get(EtfCatalogOrm, code)
+        catalog = session.scalar(select(EtfCatalogOrm).where(
+            EtfCatalogOrm.instrument_id == int(instrument_id)))
         if catalog is None or not catalog.enabled:
             return None
-        exists = session.execute(text(
-            "SELECT code FROM watchlist WHERE user_id=:user_id AND code=:code LIMIT 1"
-        ), {"user_id": user_id, "code": code}).scalar_one_or_none()
-        if exists is None:
-            session.execute(text(
-                "INSERT INTO watchlist(code,name,region,qdii,user_id) "
-                "VALUES(:code,:name,:region,:qdii,:user_id)"
-            ), {
-                "code": catalog.code, "name": catalog.name,
-                "region": catalog.region or "cn", "qdii": int(bool(catalog.is_qdii)),
-                "user_id": user_id,
-            })
+        code = catalog.code
+    from monitor.watchlist_repository import ensure_active
+    ensure_active(user_id, instrument_id)
     result = get_etf(user_id, code)
     snapshot_service.invalidate_dashboard(user_id)
+    try:
+        from monitor.market_data.sync_service import submit_initial_market_data
+        groups = submit_initial_market_data(
+            code, requested_by_user_id=user_id,
+            qdii=bool(catalog.is_qdii), history_days=365)
+        jobs = [job for group in groups.values() for job in group]
+        result["market_data_sync"] = {
+            "status": ("ready" if jobs and all(
+                job["status"] == "succeeded" for job in jobs) else "pending"),
+            "jobs": [{"job_id": job["id"], "data_type": job["data_type"],
+                      "status": job["status"]} for job in jobs],
+        }
+    except Exception as exc:
+        result["market_data_sync"] = {
+            "status": "schedule_failed", "error": str(exc)}
     return result
 
 
-def remove_user_watchlist(user_id: int, code: str) -> bool:
-    with session_scope() as session:
-        result = session.execute(text(
-            "DELETE FROM watchlist WHERE user_id=:user_id AND code=:code"
-        ), {"user_id": user_id, "code": code})
-        removed = bool(result.rowcount)
-    if removed:
-        snapshot_service.invalidate_dashboard(user_id)
-    return removed
+def remove_user_watchlist(user_id: int, instrument_id: int) -> bool:
+    from monitor.services.watchlist_service import remove_watchlist
+    from monitor.instrument_service import code_for_instrument_id
+    code = code_for_instrument_id(instrument_id)
+    if code is None:
+        return False
+    try:
+        remove_watchlist(user_id, code)
+        return True
+    except NotFoundError:
+        return False
 
 
 def get_etf(user_id: int, code: str) -> dict | None:
+    """Read shared catalog first; fetch and persist metadata only on a miss."""
+    code = str(code or "").strip()
     sync_catalog_from_legacy()
+    result = _get_local_etf(user_id, code)
+    if result is not None:
+        return result
+
+    from monitor.market_data.catalog_provider import (
+        create_etf_catalog_fetch_gateway, normalize_cn_etf_code,
+    )
+    if normalize_cn_etf_code(code) is None:
+        return None
+    metadata = create_etf_catalog_fetch_gateway().fetch_etf(code)
+    if metadata is None:
+        return None
+    _persist_public_etf(metadata)
+    return _get_local_etf(user_id, code)
+
+
+def _get_local_etf(user_id: int, code: str) -> dict | None:
     with session_scope() as session:
         row = session.get(EtfCatalogOrm, code)
         if row is None:
             return None
         watched = session.execute(text(
-            "SELECT code FROM watchlist WHERE user_id=:user_id AND code=:code LIMIT 1"
-        ), {"user_id": user_id, "code": code}).scalar_one_or_none() is not None
+            "SELECT instrument_id FROM user_watchlist "
+            "WHERE user_id=:user_id AND instrument_id=:instrument_id "
+            "AND status='active' LIMIT 1"
+        ), {"user_id": user_id,
+            "instrument_id": row.instrument_id}).scalar_one_or_none() is not None
         planned = session.execute(text(
-            "SELECT code FROM investment_plan WHERE user_id=:user_id AND code=:code LIMIT 1"
-        ), {"user_id": user_id, "code": code}).scalar_one_or_none() is not None
+            "SELECT instrument_id FROM investment_plan "
+            "WHERE user_id=:user_id AND instrument_id=:instrument_id LIMIT 1"
+        ), {"user_id": user_id,
+            "instrument_id": row.instrument_id}).scalar_one_or_none() is not None
         held = session.execute(text(
-            "SELECT code FROM portfolio WHERE user_id=:user_id AND code=:code "
+            "SELECT instrument_id FROM portfolio "
+            "WHERE user_id=:user_id AND instrument_id=:instrument_id "
             "AND shares>0 LIMIT 1"
-        ), {"user_id": user_id, "code": code}).scalar_one_or_none() is not None
+        ), {"user_id": user_id,
+            "instrument_id": row.instrument_id}).scalar_one_or_none() is not None
         return _catalog_dict(row, session, watched, planned, held)
+
+
+def _persist_public_etf(metadata) -> None:
+    """Persist provider discovery as public product and instrument master data."""
+    now = _now()
+    with session_scope() as session:
+        legacy = session.get(EtfInfoOrm, metadata.code)
+        if legacy is None:
+            legacy = EtfInfoOrm(code=metadata.code)
+            session.add(legacy)
+        legacy.name = metadata.name
+        legacy.market = metadata.market
+        legacy.type = metadata.type
+        legacy.index_name = metadata.index_name
+        legacy.currency = metadata.currency
+        legacy.is_qdii = int(metadata.is_qdii)
+
+        catalog = session.get(EtfCatalogOrm, metadata.code)
+        if catalog is None:
+            catalog = EtfCatalogOrm(
+                code=metadata.code, name=metadata.name, created_at=now,
+            )
+            session.add(catalog)
+        catalog.name = metadata.name
+        catalog.index_name = metadata.index_name
+        catalog.market = metadata.market
+        catalog.region = metadata.region
+        catalog.type = metadata.type
+        catalog.currency = metadata.currency
+        catalog.is_qdii = int(metadata.is_qdii)
+        catalog.enabled = 1
+        catalog.search_keywords = " ".join(filter(None, (
+            metadata.code, metadata.name, metadata.index_name,
+        )))
+        catalog.updated_at = now
+        # Nested repositories reuse this session, so catalog, instrument and
+        # provider symbols either commit together or roll back together.
+        from monitor.market_data.sync_service import ensure_legacy_instrument
+        instrument = ensure_legacy_instrument(
+            metadata.code, "CN", name=metadata.name, currency=metadata.currency)
+        legacy.instrument_id = instrument.instrument_id
+        catalog.instrument_id = instrument.instrument_id
 
 
 def _catalog_dict(row, session, watched: bool, planned: bool, held: bool) -> dict:
     benchmark = session.get(BenchmarkCatalogOrm, row.benchmark_id) if row.benchmark_id else None
     return {
+        "instrument_id": row.instrument_id,
         "code": row.code, "name": row.name, "benchmark_id": row.benchmark_id,
         "benchmark_code": benchmark.benchmark_code if benchmark else None,
         "index_name": row.index_name, "market": row.market, "region": row.region,
@@ -312,7 +398,8 @@ def set_portfolio_allocation(user_id: int, target_type: str, target_key: str,
 def onboarding_steps(user_id: int) -> dict:
     with session_scope() as session:
         has_watchlist = session.execute(text(
-            "SELECT code FROM watchlist WHERE user_id=:user_id LIMIT 1"
+            "SELECT instrument_id FROM user_watchlist "
+            "WHERE user_id=:user_id AND status='active' LIMIT 1"
         ), {"user_id": user_id}).scalar_one_or_none() is not None
         has_plan = session.execute(text(
             "SELECT code FROM investment_plan WHERE user_id=:user_id "
@@ -356,9 +443,8 @@ def cash_allocation(user_id: int) -> dict:
             "end": planning_end.isoformat()}).mappings().all()
         active_plans = session.execute(text(
             "SELECT p.code,p.frequency,p.normal_amount,p.weekday,p.start_date,p.status," 
-            "COALESCE(e.name,w.name,p.code) AS name FROM investment_plan p "
+            "COALESCE(e.name,p.code) AS name FROM investment_plan p "
             "LEFT JOIN etf_info e ON e.code=p.code "
-            "LEFT JOIN watchlist w ON w.code=p.code "
             "WHERE p.user_id=:user_id AND p.status='active'"
         ), {"user_id": user_id}).mappings().all()
         current_budget = session.execute(text(

@@ -61,7 +61,7 @@ def submit_code_daily_sync(code: str, *, trigger_type: str,
     info = db.get_etf_info(code)
     watch = db.get_watch_item(code)
     market = normalize_market(
-        info.market if info else (watch.get("region") if watch else "CN"))
+        info.market if info else "CN")
     end = end_date or date.today()
     days = lookback_days or config.MARKET_DATA_INITIAL_LOOKBACK_DAYS
     return submit_daily_bar_sync(
@@ -93,9 +93,39 @@ def submit_daily_bar_sync(*, symbol: str, market: str, start_date: date,
         priority=priority, idempotency_key=key,
         requested_by_user_id=requested_by_user_id,
     )
+    if job["status"] in {"failed", "partial"}:
+        job = repository.retry_sync_job(int(job["id"]))
     if enqueue and job["status"] == "pending":
         get_job_queue().enqueue(QUEUE_NAME, {"job_id": int(job["id"])})
     return job
+
+
+def submit_initial_market_data(
+    code: str, *, requested_by_user_id: int, qdii: bool,
+    history_days: int = 365,
+) -> dict[str, list[dict]]:
+    """Submit one public, idempotent initialization bundle for a user relation."""
+    from monitor.market_data.observation_worker import submit_observation_jobs
+
+    end = date.today()
+    jobs: dict[str, list[dict]] = {
+        "daily_bar": [submit_code_daily_sync(
+            code, trigger_type="user_added",
+            requested_by_user_id=requested_by_user_id, priority=100,
+            lookback_days=history_days)],
+    }
+    if qdii:
+        jobs["daily_bar"].append(submit_daily_bar_sync(
+            symbol=code, market="CN",
+            start_date=end - timedelta(days=history_days), end_date=end,
+            adjustment=Adjustment.NONE, trigger_type="user_added", priority=90,
+            requested_by_user_id=requested_by_user_id))
+    observations = submit_observation_jobs(
+        [code], include_persistent=True, enqueue=True,
+        trigger_type="user_added", requested_by_user_id=requested_by_user_id,
+        history_days=history_days, include_premium=qdii)
+    jobs.update(observations)
+    return jobs
 
 
 def run_daily_bar_job(job_id: int, gateway=None) -> dict:
@@ -143,6 +173,8 @@ def _execute_daily_bar_job(job: dict, gateway) -> dict:
         if latest else requested_start
     if start > end:
         with session_scope():
+            from monitor.market_data.derived_metrics import persist_range_metrics
+            persist_range_metrics(instrument, as_of=end.isoformat())
             repository.finish_job(int(job["id"]), "succeeded")
         return {"written": 0, "start_date": start.isoformat(),
                 "end_date": end.isoformat(), "provider": None}
@@ -163,6 +195,8 @@ def _execute_daily_bar_job(job: dict, gateway) -> dict:
         # 外部请求已经结束；事实、批次完成和任务完成在同一MySQL事务提交。
         with session_scope():
             written = repository.upsert_daily_bars(result.bars, batch_id)
+            from monitor.market_data.derived_metrics import persist_range_metrics
+            metric_count = persist_range_metrics(instrument, as_of=end.isoformat())
             repository.finish_fetch_batch(
                 batch_id, "succeeded", received_count=len(result.bars),
                 accepted_count=written)
@@ -182,6 +216,7 @@ def _execute_daily_bar_job(job: dict, gateway) -> dict:
         "written": written, "start_date": start.isoformat(),
         "end_date": end.isoformat(), "provider": result.provider,
         "batch_id": batch_id, "warnings": result.warnings,
+        "metric_count": metric_count,
     }
 
 
@@ -222,13 +257,17 @@ def run_pending_jobs(limit: int | None = None) -> list[dict]:
         try:
             if job["data_type"] == "daily_bar":
                 results.append(run_daily_bar_job(int(job["id"])))
-            elif job["data_type"] in {"unit_nav", "valuation"}:
+            elif job["data_type"] in {"unit_nav", "valuation", "premium_history"}:
                 results.append(execute_observation_job(job))
             else:
                 raise ValueError(f"Worker不支持数据类型：{job['data_type']}")
         except Exception as exc:  # noqa: BLE001
             results.append({"job_id": int(job["id"]), "status": "failed",
                             "error": str(exc)})
+    if any(result.get("status") == "succeeded" for result in results):
+        # 公共行情事实变化后，所有用户的观察/首页决策快照都需要在下次读取时重建。
+        from monitor import snapshot_service
+        snapshot_service.invalidate_all_dashboards()
     return results
 
 

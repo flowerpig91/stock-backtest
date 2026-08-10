@@ -65,7 +65,7 @@ WEALTH_MILESTONES = [500_000, 1_000_000, 3_000_000, 5_000_000]
 # ETF Keep 运行时只支持 MySQL。建议通过 DATABASE_URL 环境变量覆盖，避免把
 # 数据库密码提交进仓库：
 # mysql+pymysql://etf_keep:password@127.0.0.1:3306/etf_keep?charset=utf8mb4
-DATABASE_URL_CONFIG = "mysql+pymysql://root:qwe123456@192.168.9.253:3307/stock?charset=utf8mb4"
+DATABASE_URL_CONFIG = "mysql+pymysql://root:root123456@127.0.0.1:3306/stock?charset=utf8mb4"
 DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip()
 if not DATABASE_URL.startswith("mysql"):
     raise RuntimeError("ETF Keep 运行时仅支持 MySQL，请配置 mysql+pymysql:// DATABASE_URL")
@@ -73,8 +73,8 @@ if not DATABASE_URL.startswith("mysql"):
 # ─────────────────────── Redis（可选加速层）────────────────────────
 # 不配置时系统保持原有 MySQL-only 行为。Redis故障时缓存变成 miss，锁和队列
 # 降级为进程内实现，不影响 MySQL 事实读写。
-REDIS_URL = os.getenv("REDIS_URL", "redis://192.168.9.253:6379").strip()
-REDIS_DB = int(os.getenv("REDIS_DB", "5"))
+REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379").strip()
+REDIS_DB = int(os.getenv("REDIS_DB", "0"))
 if REDIS_DB < 0:
     raise RuntimeError("REDIS_DB 必须是大于等于 0 的整数")
 REDIS_KEY_PREFIX = os.getenv("REDIS_KEY_PREFIX", "etf-keep").strip() or "etf-keep"
@@ -151,6 +151,17 @@ TELEGRAM_CHAT_ID = _TELEGRAM_CHAT_ID_ENV
 
 def telegram_configured() -> bool:
     return bool(TELEGRAM_BOT_TOKEN and telegram_chat_id())
+
+
+APNS_TEAM_ID = os.getenv("APNS_TEAM_ID", "").strip()
+APNS_KEY_ID = os.getenv("APNS_KEY_ID", "").strip()
+APNS_BUNDLE_ID = os.getenv("APNS_BUNDLE_ID", "").strip()
+APNS_PRIVATE_KEY_PATH = os.getenv("APNS_PRIVATE_KEY_PATH", "").strip()
+
+
+def apns_configured() -> bool:
+    return bool(APNS_TEAM_ID and APNS_KEY_ID and APNS_BUNDLE_ID
+                and APNS_PRIVATE_KEY_PATH)
 
 
 # 只推送达到该级别及以上的通知（INFO < WARNING < CRITICAL）。日常不打扰。

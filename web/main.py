@@ -31,7 +31,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from web import deps  # noqa: E402
 from web.routers import (  # noqa: E402
     allocation, architecture, auth, budgets, dashboard, discipline, ios, market_data,
-    plans, positions, premium, review, signals, strategy, watchlist, wealth, wealth_archive,
+    notifications, plans, positions, premium, review, signals, strategy, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
 
@@ -136,7 +136,6 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
         "request_id": request.state.request_id,
     })
 
-app.include_router(auth.router, prefix="/api")
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(
     ios.router, prefix="/api/v1",
@@ -147,16 +146,14 @@ app.include_router(
     dependencies=[Depends(deps.token_required)],
 )
 
-for r in (dashboard, positions, allocation, watchlist, plans, budgets,
+for r in (dashboard, positions, allocation, plans, budgets,
           strategy, signals, premium, discipline, review, wealth, market_data,
-          wealth_archive):
-    app.include_router(r.router, prefix="/api",
-                       dependencies=[Depends(deps.token_required)])
+          wealth_archive, notifications):
     app.include_router(r.router, prefix="/api/v1",
                        dependencies=[Depends(deps.token_required)])
 
 
-@app.get("/api/health")
+@app.get("/api/v1/health")
 def health() -> dict:
     """健康检查，不需要 token（供反代/监控探活用，不泄露任何数据）。"""
     from monitor.infrastructure import redis_health

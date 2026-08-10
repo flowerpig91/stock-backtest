@@ -87,8 +87,11 @@ def freeze_advice_batch(
     capacity: dict,
     generated_at: str | None = None,
     budget_context: dict | None = None,
+    user_id: int | None = None,
 ) -> list[dict]:
     """首次固化一批执行实例的建议；刷新和已关联交易均不能覆盖。"""
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     if not decisions:
         return []
     generated_at = generated_at or _now()
@@ -97,15 +100,16 @@ def freeze_advice_batch(
     with db.get_conn() as conn:
         existing = {
             row["id"]: dict(row) for row in conn.execute(
-                f"SELECT * FROM plan_execution WHERE id IN ({placeholders})", ids
+                f"SELECT * FROM plan_execution WHERE user_id=? "
+                f"AND id IN ({placeholders})", [user_id, *ids]
             ).fetchall()
         }
         trade_counts = {
             row["plan_execution_id"]: row["count"] for row in conn.execute(
                 f"SELECT plan_execution_id,COUNT(*) AS count FROM trade_logs"
-                f" WHERE plan_execution_id IN ({placeholders})"
+                f" WHERE user_id=? AND plan_execution_id IN ({placeholders})"
                 " GROUP BY plan_execution_id",
-                ids,
+                [user_id, *ids],
             ).fetchall()
         }
         scheduled_dates = {
@@ -118,9 +122,9 @@ def freeze_advice_batch(
             reserved_budget = float(conn.execute(
                 "SELECT COALESCE(SUM(funding_budget_amount),0)"
                 " FROM plan_execution"
-                f" WHERE scheduled_date IN ({date_placeholders})"
+                f" WHERE user_id=? AND scheduled_date IN ({date_placeholders})"
                 " AND advice_generated_at IS NOT NULL",
-                list(scheduled_dates),
+                [user_id, *scheduled_dates],
             ).fetchone()[0] or 0.0)
 
     pending = []
@@ -163,9 +167,10 @@ def freeze_advice_batch(
                 "funding_budget_amount=?,rule_suggested_amount=?,"
                 "suggested_amount=?,action=?,advice_reason=?,"
                 "advice_generated_at=?,budget_id=?,updated_at=? "
-                "WHERE id=? AND advice_generated_at IS NULL "
+                "WHERE user_id=? AND id=? AND advice_generated_at IS NULL "
                 "AND NOT EXISTS(SELECT 1 FROM trade_logs"
-                " WHERE plan_execution_id=plan_execution.id)",
+                " WHERE user_id=plan_execution.user_id "
+                "AND plan_execution_id=plan_execution.id)",
                 (
                     capacity.get("available_cash"),
                     capacity.get("min_cash"),
@@ -179,12 +184,13 @@ def freeze_advice_batch(
                     generated_at,
                     budget_context.get("budget_id") if budget_context else None,
                     generated_at,
+                    user_id,
                     item["execution_id"],
                 ),
             )
     return [
         row for execution_id in ids
-        if (row := get_execution_instance(execution_id)) is not None
+        if (row := get_execution_instance(user_id, execution_id)) is not None
     ]
 
 
@@ -264,12 +270,18 @@ def execution_window_end(scheduled_date: str | date, frequency: str) -> date:
     raise ValueError(f"不支持的计划频率：{frequency}")
 
 
-def generate_execution_instances(start: str | date, end: str | date) -> list[dict]:
+def generate_execution_instances(user_id: int | str | date,
+                                 start: str | date | None = None,
+                                 end: str | date | None = None) -> list[dict]:
     """为区间内所有 active 计划幂等生成执行实例并返回区间实例。
 
     这里故意不使用 get_investment_plans(active_only=True)，因为旧查询会包含 paused。
     Phase 1 必须严格筛选 status='active'。实例只固化基础金额，市场增强/等待属于 Phase 2。
     """
+    if end is None:
+        user_id, start, end = None, user_id, start
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id if isinstance(user_id, int) else None)
     range_start = _as_date(start)
     range_end = _as_date(end)
     if range_end < range_start:
@@ -279,16 +291,17 @@ def generate_execution_instances(start: str | date, end: str | date) -> list[dic
     # INSERT IGNORE，在不同索引访问顺序下仍可能互相等待并报 1213。单进程先串行，
     # 同时保留死锁重试以应对多进程或外部维护任务。
     with _EXECUTION_GENERATION_LOCK:
-        _generate_with_deadlock_retry(range_start, range_end)
+        _generate_with_deadlock_retry(user_id, range_start, range_end)
 
-    reconcile_execution_lifecycles()
-    return list_execution_instances(start=range_start, end=range_end)
+    reconcile_execution_lifecycles(user_id)
+    return list_execution_instances(user_id, start=range_start, end=range_end)
 
 
-def _generate_with_deadlock_retry(range_start: date, range_end: date) -> None:
+def _generate_with_deadlock_retry(user_id: int, range_start: date,
+                                  range_end: date) -> None:
     for attempt in range(len(_DEADLOCK_RETRY_DELAYS) + 1):
         try:
-            _insert_execution_instances(range_start, range_end)
+            _insert_execution_instances(user_id, range_start, range_end)
             return
         except OperationalError as exc:
             if not _is_mysql_deadlock(exc) or attempt >= len(_DEADLOCK_RETRY_DELAYS):
@@ -296,12 +309,13 @@ def _generate_with_deadlock_retry(range_start: date, range_end: date) -> None:
             time.sleep(_DEADLOCK_RETRY_DELAYS[attempt])
 
 
-def _insert_execution_instances(range_start: date, range_end: date) -> None:
+def _insert_execution_instances(user_id: int, range_start: date,
+                                range_end: date) -> None:
     plans = [
-        plan for plan in db.get_investment_plans()
+        plan for plan in db.get_investment_plans(user_id=user_id)
         if plan.get("status") == "active"
     ]
-    first_dates = first_execution_dates()
+    first_dates = first_execution_dates(user_id)
     now = _now()
     with db.get_conn() as conn:
         for plan in plans:
@@ -317,12 +331,14 @@ def _insert_execution_instances(range_start: date, range_end: date) -> None:
                 started = first_date is not None and window_end >= first_date
                 conn.execute(
                     "INSERT OR IGNORE INTO plan_execution("
-                    "code,scheduled_date,window_end,planned_amount,suggested_amount,"
+                    "user_id,instrument_id,code,scheduled_date,window_end,"
+                    "planned_amount,suggested_amount,"
                     "action,status,lifecycle_status,actual_amount,execution_note,"
                     "created_at,updated_at"
-                    ") VALUES(?,?,?,?,?,'base',?,?,0,'',?,?)",
+                    ") VALUES(?,?,?,?,?,?,?,'base',?,?,0,'',?,?)",
                     (
-                        plan["code"], scheduled.isoformat(), window_end.isoformat(),
+                        user_id, plan["instrument_id"], plan["code"],
+                        scheduled.isoformat(), window_end.isoformat(),
                         amount, amount, "pending" if started else "not_started",
                         "active" if started else "not_started", now, now,
                     ),
@@ -335,15 +351,21 @@ def _is_mysql_deadlock(exc: OperationalError) -> bool:
     return bool(args and args[0] in {1205, 1213})
 
 
-def first_execution_dates(code: str | None = None) -> dict[str, date]:
+def first_execution_dates(user_id: int | str | None = None,
+                          code: str | None = None) -> dict[str, date]:
     """返回每只 ETF 第一次有效计划投资行为的日期。"""
+    if isinstance(user_id, str) and code is None:
+        user_id, code = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     conditions = [
         "action='buy'",
         "net_amount>0",
         "(execution_type IN ('scheduled_dca','enhanced_dca')"
         " OR plan_execution_id IS NOT NULL)",
     ]
-    params: list[object] = []
+    conditions.append("user_id=?")
+    params: list[object] = [user_id]
     if code:
         conditions.append("code=?")
         params.append(code)
@@ -360,11 +382,16 @@ def first_execution_dates(code: str | None = None) -> dict[str, date]:
     }
 
 
-def reconcile_execution_lifecycles(code: str | None = None) -> dict[str, str]:
+def reconcile_execution_lifecycles(user_id: int | str | None = None,
+                                   code: str | None = None) -> dict[str, str]:
     """以首次有效投入为起点修正生命周期；不修改交易、现金或持仓事实。"""
-    first_dates = first_execution_dates(code)
-    conditions = ["lifecycle_status!='finished'"]
-    params: list[object] = []
+    if isinstance(user_id, str) and code is None:
+        user_id, code = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    first_dates = first_execution_dates(user_id, code)
+    conditions = ["user_id=?", "lifecycle_status!='finished'"]
+    params: list[object] = [user_id]
     if code:
         conditions.append("code=?")
         params.append(code)
@@ -397,15 +424,17 @@ def reconcile_execution_lifecycles(code: str | None = None) -> dict[str, str]:
 
 
 def list_execution_instances(
-    start: str | date | None = None,
+    user_id: int | None = None, start: str | date | None = None,
     end: str | date | None = None,
     code: str | None = None,
     status: str | None = None,
 ) -> list[dict]:
     """按执行日期升序查询实例。所有过滤条件均为可选。"""
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     query = "SELECT * FROM plan_execution"
-    conditions: list[str] = []
-    params: list[object] = []
+    conditions: list[str] = ["user_id=?"]
+    params: list[object] = [user_id]
     if start is not None:
         conditions.append("scheduled_date>=?")
         params.append(_as_date(start).isoformat())
@@ -429,16 +458,22 @@ def list_execution_instances(
     return [dict(row) for row in rows]
 
 
-def get_execution_instance(execution_id: int) -> dict | None:
+def get_execution_instance(user_id: int, execution_id: int | None = None) -> dict | None:
+    if execution_id is None:
+        user_id, execution_id = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with db.get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM plan_execution WHERE id=?", (execution_id,)
+            "SELECT * FROM plan_execution WHERE user_id=? AND id=?",
+            (user_id, execution_id)
         ).fetchone()
     return dict(row) if row else None
 
 
 def refresh_execution_status(
-    execution_id: int,
+    user_id: int,
+    execution_id: int | None = None,
     as_of: str | date | None = None,
 ) -> dict | None:
     """按已关联的买入交易净额刷新一个实例。
@@ -448,21 +483,25 @@ def refresh_execution_status(
     达到 suggested_amount 的 90% 即 completed；窗口结束仍不足则 missed。
     waited / skipped 是显式终态，Phase 1 不自动生成或覆盖它们。
     """
-    instance = get_execution_instance(execution_id)
+    if execution_id is None:
+        user_id, execution_id = None, user_id
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    instance = get_execution_instance(user_id, execution_id)
     if instance is None:
         return None
 
-    reconcile_execution_lifecycles(instance["code"])
-    instance = get_execution_instance(execution_id)
+    reconcile_execution_lifecycles(user_id, instance["code"])
+    instance = get_execution_instance(user_id, execution_id)
     if instance is None:
         return None
 
     with db.get_conn() as conn:
         row = conn.execute(
             "SELECT COALESCE(SUM(net_amount),0) AS amount"
-            " FROM trade_logs WHERE plan_execution_id=? AND action='buy'"
+            " FROM trade_logs WHERE user_id=? AND plan_execution_id=? AND action='buy'"
             " AND execution_type IN ('scheduled_dca','enhanced_dca')",
-            (execution_id,),
+            (user_id, execution_id),
         ).fetchone()
         actual_amount = round(float(row["amount"] or 0.0), 2)
         target = float(instance["suggested_amount"] or 0.0)
@@ -482,29 +521,32 @@ def refresh_execution_status(
                 next_status = "pending"
 
         conn.execute(
-            "UPDATE plan_execution SET actual_amount=?,status=?,updated_at=? WHERE id=?",
-            (actual_amount, next_status, _now(), execution_id),
+            "UPDATE plan_execution SET actual_amount=?,status=?,updated_at=? "
+            "WHERE user_id=? AND id=?",
+            (actual_amount, next_status, _now(), user_id, execution_id),
         )
 
-    return get_execution_instance(execution_id)
+    return get_execution_instance(user_id, execution_id)
 
 
 def refresh_execution_statuses(
+    user_id: int | None = None,
     start: str | date | None = None,
     end: str | date | None = None,
     as_of: str | date | None = None,
 ) -> list[dict]:
     """批量刷新指定执行日期区间内的实例。"""
-    instances = list_execution_instances(start=start, end=end)
+    instances = list_execution_instances(user_id, start=start, end=end)
     refreshed = []
     for instance in instances:
-        row = refresh_execution_status(instance["id"], as_of=as_of)
+        row = refresh_execution_status(user_id, instance["id"], as_of=as_of)
         if row is not None:
             refreshed.append(row)
     return refreshed
 
 
 def associate_trade(
+    user_id: int,
     trade_id: int,
     plan_execution_id: int | None,
     execution_type: str = "unclassified",
@@ -518,7 +560,7 @@ def associate_trade(
 
     with db.get_conn() as conn:
         trade = conn.execute(
-            "SELECT * FROM trade_logs WHERE id=?", (trade_id,)
+            "SELECT * FROM trade_logs WHERE user_id=? AND id=?", (user_id, trade_id)
         ).fetchone()
         if trade is None:
             raise ValueError(f"交易 {trade_id} 不存在")
@@ -526,15 +568,16 @@ def associate_trade(
         affected_budget_ids: set[int] = set()
         if old_execution_id is not None:
             old_execution = conn.execute(
-                "SELECT budget_id FROM plan_execution WHERE id=?",
-                (old_execution_id,),
+                "SELECT budget_id FROM plan_execution WHERE user_id=? AND id=?",
+                (user_id, old_execution_id),
             ).fetchone()
             if old_execution and old_execution["budget_id"] is not None:
                 affected_budget_ids.add(int(old_execution["budget_id"]))
 
         if plan_execution_id is not None:
             execution = conn.execute(
-                "SELECT * FROM plan_execution WHERE id=?", (plan_execution_id,)
+                "SELECT * FROM plan_execution WHERE user_id=? AND id=?",
+                (user_id, plan_execution_id)
             ).fetchone()
             if execution is None:
                 raise ValueError(f"计划实例 {plan_execution_id} 不存在")
@@ -542,16 +585,21 @@ def associate_trade(
                 raise ValueError("只有买入交易可以关联定投计划")
             if execution["code"] != trade["code"]:
                 raise ValueError("交易标的与计划实例不一致")
+            if (execution.get("instrument_id") is not None
+                    and trade.get("instrument_id") is not None
+                    and int(execution["instrument_id"]) != int(trade["instrument_id"])):
+                raise ValueError("交易 Instrument 与计划实例不一致")
             if execution["budget_id"] is not None:
                 affected_budget_ids.add(int(execution["budget_id"]))
 
         conn.execute(
-            "UPDATE trade_logs SET plan_execution_id=?,execution_type=? WHERE id=?",
-            (plan_execution_id, execution_type, trade_id),
+            "UPDATE trade_logs SET plan_execution_id=?,execution_type=? "
+            "WHERE user_id=? AND id=?",
+            (plan_execution_id, execution_type, user_id, trade_id),
         )
 
     for execution_id in {old_execution_id, plan_execution_id} - {None}:
-        refresh_execution_status(int(execution_id))
+        refresh_execution_status(user_id, int(execution_id))
     if affected_budget_ids:
         from monitor import investment_budget
         for budget_id in affected_budget_ids:
@@ -559,7 +607,7 @@ def associate_trade(
 
     with db.get_conn() as conn:
         updated = conn.execute(
-            "SELECT * FROM trade_logs WHERE id=?", (trade_id,)
+            "SELECT * FROM trade_logs WHERE user_id=? AND id=?", (user_id, trade_id)
         ).fetchone()
     return dict(updated)
 

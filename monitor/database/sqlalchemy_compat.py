@@ -38,6 +38,9 @@ class ResultAdapter:
     def __init__(self, result):
         self._result = result
         self.lastrowid = getattr(result, "lastrowid", None)
+        # DELETE/UPDATE callers use this to distinguish a real mutation from
+        # "resource not found".  Keep the DB-API cursor contract intact.
+        self.rowcount = getattr(result, "rowcount", -1)
 
     def fetchone(self):
         if not self._result.returns_rows:

@@ -126,6 +126,7 @@ class DailyBarProviderContractTests(unittest.TestCase):
 
 
 class MarketDataWorkerTests(unittest.TestCase):
+    @patch("monitor.market_data.derived_metrics.persist_range_metrics", return_value=4)
     @patch("monitor.market_data.sync_service.repository.finish_job")
     @patch("monitor.market_data.sync_service.repository.finish_fetch_batch")
     @patch("monitor.market_data.sync_service.repository.upsert_daily_bars", return_value=1)
@@ -138,7 +139,7 @@ class MarketDataWorkerTests(unittest.TestCase):
            return_value=InstrumentRef(1, "CN", "SH", "513100"))
     def test_worker_only_fetches_after_latest_fact(
         self, _instrument, _latest, _symbol, _start_batch, _upsert, _finish_batch,
-        _finish_job,
+        _finish_job, _metrics,
     ):
         gateway = Mock()
         gateway.fetch_daily_bars.return_value = ProviderResult(
@@ -152,13 +153,14 @@ class MarketDataWorkerTests(unittest.TestCase):
         self.assertEqual(sent.start_date, date(2026, 1, 11))
         self.assertEqual(result["written"], 1)
 
+    @patch("monitor.market_data.derived_metrics.persist_range_metrics", return_value=4)
     @patch("monitor.market_data.sync_service.repository.finish_job")
     @patch("monitor.market_data.sync_service.repository.latest_trade_date",
            return_value="2026-01-31")
     @patch("monitor.market_data.sync_service.repository.get_instrument",
            return_value=InstrumentRef(1, "CN", "SH", "513100"))
     def test_worker_skips_provider_when_watermark_is_current(
-        self, _instrument, _latest, _finish_job,
+        self, _instrument, _latest, _finish_job, _metrics,
     ):
         gateway = Mock()
         result = sync_service._execute_daily_bar_job({

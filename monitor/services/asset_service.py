@@ -17,52 +17,52 @@ from monitor.database.orm_base import transactional
 from monitor import snapshot_service
 
 
-def _current_assets() -> dict:
+def _current_assets(user_id: int) -> dict:
     from monitor.portfolio import asset_calculator as ac
 
     today = _date.today().strftime("%Y-%m-%d")
-    positions = db.get_positions(nonzero=True)
+    positions = db.get_positions(user_id, nonzero=True)
     prices = {p.code: db.get_price_on_or_before(p.code, today) or p.avg_cost
               for p in positions}
-    return ac.calculate(prices)
+    return ac.calculate(user_id, prices)
 
 
-def list_positions() -> dict:
-    result = _current_assets()
+def list_positions(user_id: int) -> dict:
+    result = _current_assets(user_id)
     # iOS 早期模型读取短字段名；保留完整字段并提供稳定兼容别名。
     result["profit_loss"] = result["total_profit_loss"]
     result["profit_rate"] = result["total_profit_rate"]
     return result
 
 
-def get_asset_analytics(months: int = 12) -> dict:
+def get_asset_analytics(user_id: int, months: int = 12) -> dict:
     """资产页统一事实接口：地域、投资表现和现金比例趋势。"""
-    assets = _current_assets()
+    assets = _current_assets(user_id)
     catalog = {item.code: item for item in db.all_etf_info()}
-    region_values: dict[str, float] = {}
+    region_values: dict[str, float] = {"china": 0.0, "overseas": 0.0}
     for position in assets["positions"]:
         item = catalog.get(position["code"])
-        region = str(getattr(item, "region", None) or "unknown").lower()
-        key = "china" if region in {"cn", "china", "中国资产"} else (
-            "us" if region in {"us", "usa", "美国资产", "overseas"} else "other")
+        key = _asset_region(item)
         region_values[key] = region_values.get(key, 0.0) + float(
             position.get("market_value") or 0)
-    region_values["cash"] = float(assets.get("cash") or 0)
     total = float(assets.get("total_asset") or 0)
-    labels = {"china": "中国资产", "us": "美国资产", "other": "其他资产", "cash": "现金"}
+    invested_total = sum(region_values.values())
+    labels = {
+        "china": "中国资产", "overseas": "海外资产",
+    }
     region_distribution = [
         {"key": key, "label": labels[key], "amount": round(amount, 2),
-         "ratio": round(amount / total, 4) if total > 0 else 0.0}
-        for key, amount in region_values.items() if amount > 0
+         "ratio": round(amount / invested_total, 4) if invested_total > 0 else 0.0}
+        for key, amount in region_values.items()
     ]
 
-    trades = db.get_trades()
+    trades = db.get_trades(user_id)
     cumulative_buy = round(sum(
         float(row.net_amount or 0) for row in trades if row.action == "buy"), 2)
     cumulative_sell = round(sum(
         float(row.net_amount or 0) for row in trades if row.action == "sell"), 2)
     dividends = round(sum(
-        float(row.get("amount") or 0) for row in db.get_account_funds()
+        float(row.get("amount") or 0) for row in db.get_account_funds(user_id)
         if row.get("change_type") == "dividend"), 2)
     current_value = float(assets.get("stock_value") or 0)
     total_profit = round(current_value + cumulative_sell + dividends - cumulative_buy, 2)
@@ -85,7 +85,9 @@ def get_asset_analytics(months: int = 12) -> dict:
             float(assets.get("total_profit_rate") or 0), 4),
     }
 
-    snapshots = sorted(db.get_snapshots(limit=max(90, months * 35)), key=lambda row: row.date)
+    snapshots = sorted(
+        db.get_snapshots(user_id, limit=max(90, months * 35)),
+        key=lambda row: row.date)
     latest_by_month = {}
     for row in snapshots:
         latest_by_month[row.date[:7]] = row
@@ -121,8 +123,23 @@ def get_asset_analytics(months: int = 12) -> dict:
     }
 
 
+def _asset_region(item) -> str:
+    """当前系统仅支持境内可买 ETF：境内资产与 QDII 海外资产二选一。"""
+    region = str(getattr(item, "region", None) or "").strip().lower()
+    if region in {"overseas", "global", "us", "usa", "美国资产", "海外资产"}:
+        return "overseas"
+    if region in {"cn", "china", "中国资产"}:
+        return "china"
+    market = str(getattr(item, "market", None) or "").strip().lower()
+    if bool(getattr(item, "is_qdii", 0)) or market in {
+        "qdii", "overseas", "global", "us", "usa", "hk",
+    }:
+        return "overseas"
+    return "china"
+
+
 def list_cash_flows(
-    start: str | None = None,
+    user_id: int, start: str | None = None,
     end: str | None = None,
     limit: int = 200,
     offset: int = 0,
@@ -132,7 +149,7 @@ def list_cash_flows(
         "transfer_in": "账户转入", "buy": "买入 ETF", "sell": "卖出 ETF",
         "dividend": "分红", "manual_adjust": "余额调整",
     }
-    records = db.get_account_funds(start, end)
+    records = db.get_account_funds(user_id, start, end)
     records.sort(key=lambda row: (row.get("date", ""), row.get("id") or 0), reverse=True)
     page = records[offset:offset + limit]
     items = [{
@@ -142,7 +159,7 @@ def list_cash_flows(
     } for row in page]
     has_more = offset + len(items) < len(records)
     return {
-        "balance": db.get_cash(), "items": items, "total": len(records),
+        "balance": db.get_cash(user_id), "items": items, "total": len(records),
         "limit": limit, "offset": offset, "has_more": has_more,
         "next_offset": offset + len(items) if has_more else None,
     }
@@ -152,7 +169,7 @@ def list_cash_flows(
 def create_trade(body: TradeIn, user_id: int) -> dict:
     """记一笔买/卖（模式A）。内部同时写 trade_logs + account_funds 并重算持仓。"""
     try:
-        result = ps.record_trade(body.code, body.action, body.shares, body.price,
+        result = ps.record_trade(user_id, body.code, body.action, body.shares, body.price,
                                  fee=body.fee, date=body.date, note=body.note,
                                  plan_execution_id=body.plan_execution_id,
                                  execution_type=body.execution_type,
@@ -175,12 +192,13 @@ def create_trade(body: TradeIn, user_id: int) -> dict:
         raise ValidationError(str(e)) from e
 
 
-def list_trades(code: str | None = None, limit: int = 200) -> list[dict]:
+def list_trades(user_id: int, code: str | None = None,
+                limit: int = 200) -> list[dict]:
     from dataclasses import asdict
-    trades = db.get_trades(code=code)
+    trades = db.get_trades(user_id, code=code)
     from monitor import plan_execution_service as execution_service
     executions = {
-        row["id"]: row for row in execution_service.list_execution_instances()
+        row["id"]: row for row in execution_service.list_execution_instances(user_id)
     }
     names = {item.code: item.name for item in db.all_etf_info()}
     # 仅接口展示按交易日期倒序；底层 get_trades 仍保持正序，供持仓重放计算使用。
@@ -206,12 +224,12 @@ def list_trades(code: str | None = None, limit: int = 200) -> list[dict]:
 
 
 def list_trades_paged(
-    code: str | None = None,
+    user_id: int, code: str | None = None,
     limit: int = 30,
     offset: int = 0,
 ) -> dict:
     """供滚动列表使用；旧 `/trades` 数组响应保持兼容。"""
-    rows = list_trades(code=code, limit=1000)
+    rows = list_trades(user_id, code=code, limit=1000)
     items = rows[offset:offset + limit]
     has_more = offset + len(items) < len(rows)
     return {
@@ -222,13 +240,13 @@ def list_trades_paged(
 
 
 @transactional
-def link_trade_to_plan(trade_id: int, body: TradePlanLinkIn) -> dict:
+def link_trade_to_plan(user_id: int, trade_id: int, body: TradePlanLinkIn) -> dict:
     """只更新计划关联元数据；交易金额、现金和持仓均不重放、不修改。"""
     from monitor import plan_execution_service as execution_service
 
     try:
         return execution_service.associate_trade(
-            trade_id, body.plan_execution_id, body.execution_type)
+            user_id, trade_id, body.plan_execution_id, body.execution_type)
     except ValueError as e:
         raise ValidationError(str(e)) from e
 
@@ -239,7 +257,7 @@ def sync_position(code: str, body: PositionSyncIn,
     """快速同步持仓（模式B）。写 position_sync_logs 作为重算起点，
     不覆盖也不删除任何 trade_logs——两个真相源各自只增不改。"""
     try:
-        result = ps.sync_position(code, body.shares, body.avg_cost,
+        result = ps.sync_position(user_id, code, body.shares, body.avg_cost,
                                   date=body.date, note=body.note)
         if body.shares > 0:
             try:
@@ -257,8 +275,8 @@ def sync_position(code: str, body: PositionSyncIn,
         raise ValidationError(str(e)) from e
 
 
-def list_sync_logs(code: str) -> list[dict]:
-    latest = db.get_latest_sync(code)
+def list_sync_logs(user_id: int, code: str) -> list[dict]:
+    latest = db.get_latest_sync(user_id, code)
     if not latest:
         return []
     from dataclasses import asdict
@@ -266,11 +284,11 @@ def list_sync_logs(code: str) -> list[dict]:
 
 
 @transactional
-def change_cash(body: CashIn) -> dict:
+def change_cash(user_id: int, body: CashIn) -> dict:
     try:
         if body.action == "withdraw":
             balance = ps.withdraw(
-                body.amount, date=body.date, note=body.note or "出金")
+                user_id, body.amount, date=body.date, note=body.note or "出金")
         else:
             default_note = {
                 "deposit": "入金",
@@ -279,7 +297,7 @@ def change_cash(body: CashIn) -> dict:
                 "dividend": "分红到账",
             }[body.action]
             balance = ps.deposit(
-                body.amount, date=body.date,
+                user_id, body.amount, date=body.date,
                 note=body.note or default_note,
                 change_type=body.action,
             )
@@ -288,11 +306,13 @@ def change_cash(body: CashIn) -> dict:
     return {"action": body.action, "amount": body.amount, "balance": balance}
 
 
-def get_cash(start: str | None = None, end: str | None = None) -> dict:
-    return {"balance": db.get_cash(), "records": db.get_account_funds(start, end)}
+def get_cash(user_id: int, start: str | None = None,
+             end: str | None = None) -> dict:
+    return {"balance": db.get_cash(user_id),
+            "records": db.get_account_funds(user_id, start, end)}
 
 
-def list_snapshots(limit: int = 90) -> list[dict]:
+def list_snapshots(user_id: int, limit: int = 90) -> list[dict]:
     from dataclasses import asdict
-    snaps = db.get_snapshots(limit=limit)
+    snaps = db.get_snapshots(user_id, limit=limit)
     return [asdict(s) for s in reversed(snaps)]   # 升序，方便前端直接画曲线

@@ -31,6 +31,12 @@ class MySQLOnlyTests(unittest.TestCase):
             "/api/v1/auth/login", "/api/v1/dashboard", "/api/v1/plans",
             "/api/v1/positions", "/api/v1/trades", "/api/v1/opportunities",
         }.issubset(paths))
+        self.assertIn("/api/v1/user-watchlist/{instrument_id}", paths)
+        self.assertNotIn("/api/v1/watchlist", paths)
+        self.assertFalse(any(
+            path.startswith("/api/") and not path.startswith("/api/v1/")
+            for path in paths
+        ))
 
 
 if __name__ == "__main__":

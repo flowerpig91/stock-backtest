@@ -10,6 +10,25 @@ from monitor.market_data.domain import InstrumentRef
 class MarketDataPhase2CTests(unittest.TestCase):
     @patch("monitor.market_data.observation_worker.repository.create_sync_job")
     @patch("monitor.market_data.observation_worker._instrument_for_code")
+    def test_different_users_reuse_public_job_keys(self, instrument, create):
+        instrument.return_value = InstrumentRef(8, "CN", "SH", "513100")
+        create.side_effect = lambda **kwargs: {
+            "id": 1, "instrument_id": 8, "data_type": kwargs["data_type"],
+            "status": "succeeded", "start_date": kwargs["start_date"],
+            "end_date": kwargs["end_date"],
+        }
+        observation_worker.submit_observation_jobs(
+            ["513100"], requested_by_user_id=1)
+        first = [call.kwargs["idempotency_key"] for call in create.mock_calls]
+        create.reset_mock()
+        observation_worker.submit_observation_jobs(
+            ["513100"], requested_by_user_id=2)
+        second = [call.kwargs["idempotency_key"] for call in create.mock_calls]
+        self.assertEqual(first, second)
+        self.assertNotIn("user", ":".join(first))
+
+    @patch("monitor.market_data.observation_worker.repository.create_sync_job")
+    @patch("monitor.market_data.observation_worker._instrument_for_code")
     def test_observation_jobs_use_common_sync_table(self, instrument, create):
         instrument.return_value = InstrumentRef(8, "CN", "SH", "513100")
         create.side_effect = lambda **kwargs: {
@@ -19,7 +38,8 @@ class MarketDataPhase2CTests(unittest.TestCase):
         }
         jobs = observation_worker.submit_observation_jobs(["513100"])
         self.assertEqual({key: len(value) for key, value in jobs.items()}, {
-            "realtime_quote": 1, "unit_nav": 1, "valuation": 1})
+            "realtime_quote": 1, "unit_nav": 1, "valuation": 1,
+            "premium_history": 0})
         self.assertEqual(create.call_count, 3)
         keys = [row.kwargs["idempotency_key"] for row in create.mock_calls]
         self.assertTrue(any(":realtime_quote:" in key for key in keys))

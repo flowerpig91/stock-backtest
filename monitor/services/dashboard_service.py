@@ -199,7 +199,9 @@ def _weekly_plan(name_by_code: dict[str, str]) -> list[dict]:
     start = today + timedelta(days=1)
     end = today + timedelta(days=7)
     execution_service.generate_execution_instances(start, end)
-    rows = execution_service.refresh_execution_statuses(start, end, as_of=today)
+    # 首个参数是 user_id；日期必须使用关键字传递。用户范围由请求上下文提供。
+    rows = execution_service.refresh_execution_statuses(
+        start=start, end=end, as_of=today)
     status_labels = {
         "not_started": "尚未开始", "pending": "待执行", "completed": "已执行",
         "waited": "按规则等待", "skipped": "已跳过", "missed": "未完成",

@@ -20,9 +20,10 @@ seed_strategy_config = _repository.seed_strategy_config
 from_types = (
     "get_etf_info", "all_etf_info", "upsert_etf_info",
     "get_watchlist", "watchlist_codes", "get_watch_item",
-    "upsert_watchlist_item", "remove_watchlist_item",
-    "insert_trade", "get_trades", "insert_position_sync", "get_latest_sync",
-    "upsert_position", "get_position", "get_positions",
+    "insert_trade", "get_trades", "get_trades_by_instrument",
+    "insert_position_sync", "get_latest_sync", "get_latest_sync_by_instrument",
+    "upsert_position", "get_position", "get_position_by_instrument",
+    "get_positions", "all_position_codes",
     "get_asset_allocation", "all_asset_allocation", "set_asset_allocation",
     "insert_cash", "get_cash", "get_account_funds",
     "insert_snapshot", "get_snapshots", "get_latest_snapshot", "max_total_asset_before",
