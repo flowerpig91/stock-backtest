@@ -29,6 +29,7 @@ from fastapi.responses import FileResponse, JSONResponse  # noqa: E402
 from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 from web import deps  # noqa: E402
+from web.demo import router as demo  # noqa: E402
 from web.routers import (  # noqa: E402
     allocation, architecture, auth, budgets, dashboard, discipline, ios, market_data,
     notifications, plans, positions, premium, review, signals, strategy, wealth, wealth_archive,
@@ -137,6 +138,8 @@ async def validation_error(request: Request, exc: RequestValidationError) -> JSO
     })
 
 app.include_router(auth.router, prefix="/api/v1")
+# Demo 是独立的公开只读数据源，不绑定 current_user，也不创建游客账号。
+app.include_router(demo.router, prefix="/api/v1")
 app.include_router(
     ios.router, prefix="/api/v1",
     dependencies=[Depends(deps.token_required)],

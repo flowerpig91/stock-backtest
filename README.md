@@ -35,6 +35,7 @@ export DATABASE_URL='mysql+pymysql://user:password@127.0.0.1:3306/stock?charset=
 export ETF_INITIAL_USERNAME='admin'
 export ETF_INITIAL_PASSWORD='change_me'
 export ETF_JWT_SECRET='change_me_to_a_long_random_value'
+export ETF_EMAIL_VERIFICATION_CODE='1234'  # 开发阶段固定验证码，接入邮件后替换
 
 # 可选；不配置时保持 MySQL-only 运行，Redis故障不会阻断主流程
 export REDIS_URL='redis://127.0.0.1:6379'

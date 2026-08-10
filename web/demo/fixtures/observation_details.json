@@ -1,0 +1,86 @@
+{
+  "510300": {
+    "demo": true,
+    "data_version": "2026-08-v1",
+    "generated_at": "2026-08-10T09:30:00+08:00",
+    "instrument": {"instrument_id": 900300, "code": "510300", "name": "沪深300ETF", "region": "cn", "qdii": false},
+    "opportunity": {"code": "510300", "name": "沪深300ETF", "opportunity_label": "观察", "pct_from_high": -15.23, "position_52w_pct": 42.0, "data_status": "fresh"},
+    "detail": {
+      "price_positions": [
+        {"period": "60d", "label": "60日", "position_pct": 45.0, "pct_from_high": -8.2, "as_of": "2026-08-10"},
+        {"period": "120d", "label": "120日", "position_pct": 42.0, "pct_from_high": -12.4, "as_of": "2026-08-10"},
+        {"period": "250d", "label": "250日", "position_pct": 42.0, "pct_from_high": -15.23, "as_of": "2026-08-10"}
+      ],
+      "premium": {"applicable": false, "current_pct": null, "historical_percentile": null, "status": null, "status_label": "非 QDII", "description": "境内指数 ETF 无需监控 QDII 溢价", "as_of": "2026-08-10"},
+      "attention_reasons": [{"kind": "price", "text": "价格进入长期观察区域"}],
+      "risk_notes": [],
+      "personal": {"position_market_value": null, "plan_frequency": null, "plan_amount": null, "plan_status": null, "target_weight": null, "allocation_status": "示例分析", "cash_status": null},
+      "history": [],
+      "market_chart": {
+        "period_days": 365,
+        "is_qdii": false,
+        "nav_source": "unit_nav",
+        "price": [{"date": "2025-08-10", "value": 3.72}, {"date": "2026-02-10", "value": 4.05}, {"date": "2026-08-10", "value": 3.88}],
+        "nav": [{"date": "2025-08-10", "value": 3.71}, {"date": "2026-02-10", "value": 4.04}, {"date": "2026-08-10", "value": 3.875}],
+        "premium": [],
+        "premium_statistics": null
+      }
+    }
+  },
+  "513050": {
+    "demo": true,
+    "data_version": "2026-08-v1",
+    "generated_at": "2026-08-10T09:30:00+08:00",
+    "instrument": {"instrument_id": 900050, "code": "513050", "name": "中概互联网ETF", "region": "overseas", "qdii": true},
+    "opportunity": {"code": "513050", "name": "中概互联网ETF", "opportunity_label": "机会", "pct_from_high": -26.01, "position_52w_pct": 31.0, "premium_pct": 0.10, "data_status": "fresh"},
+    "detail": {
+      "price_positions": [
+        {"period": "60d", "label": "60日", "position_pct": 62.0, "pct_from_high": -3.7, "as_of": "2026-08-10"},
+        {"period": "120d", "label": "120日", "position_pct": 44.0, "pct_from_high": -18.9, "as_of": "2026-08-10"},
+        {"period": "250d", "label": "250日", "position_pct": 31.0, "pct_from_high": -26.01, "as_of": "2026-08-10"}
+      ],
+      "premium": {"applicable": true, "current_pct": 0.10, "historical_percentile": 48.0, "status": "normal", "status_label": "正常", "description": "当前价格与净值偏离处于正常区域", "as_of": "2026-08-10"},
+      "attention_reasons": [{"kind": "price", "text": "中长期回撤达到二级关注区域"}, {"kind": "premium", "text": "QDII 溢价处于正常区域"}],
+      "risk_notes": ["跨境 ETF 仍需关注汇率和海外市场波动"],
+      "personal": {"position_market_value": null, "plan_frequency": null, "plan_amount": null, "plan_status": null, "target_weight": null, "allocation_status": "示例分析", "cash_status": null},
+      "history": [],
+      "market_chart": {
+        "period_days": 365,
+        "is_qdii": true,
+        "nav_source": "unit_nav",
+        "price": [{"date": "2025-08-10", "value": 1.31}, {"date": "2026-02-10", "value": 1.48}, {"date": "2026-08-10", "value": 1.172}],
+        "nav": [{"date": "2025-08-10", "value": 1.30}, {"date": "2026-02-10", "value": 1.47}, {"date": "2026-08-10", "value": 1.171}],
+        "premium": [{"date": "2025-08-10", "value": 0.77}, {"date": "2026-02-10", "value": 0.68}, {"date": "2026-08-10", "value": 0.10}],
+        "premium_statistics": {"current": 0.10, "highest": 2.8, "lowest": -0.6, "average": 0.52, "status": "正常"}
+      }
+    }
+  },
+  "513100": {
+    "demo": true,
+    "data_version": "2026-08-v1",
+    "generated_at": "2026-08-10T09:30:00+08:00",
+    "instrument": {"instrument_id": 900100, "code": "513100", "name": "纳指100ETF", "region": "overseas", "qdii": true},
+    "opportunity": {"code": "513100", "name": "纳指100ETF", "opportunity_label": "等待", "pct_from_high": -11.76, "position_52w_pct": 76.0, "premium_pct": 13.01, "data_status": "fresh"},
+    "detail": {
+      "price_positions": [
+        {"period": "60d", "label": "60日", "position_pct": 72.0, "pct_from_high": -11.76, "as_of": "2026-08-10"},
+        {"period": "120d", "label": "120日", "position_pct": 75.0, "pct_from_high": -11.76, "as_of": "2026-08-10"},
+        {"period": "250d", "label": "250日", "position_pct": 76.0, "pct_from_high": -11.76, "as_of": "2026-08-10"}
+      ],
+      "premium": {"applicable": true, "current_pct": 13.01, "historical_percentile": 97.0, "status": "high", "status_label": "极端偏高", "description": "当前价格明显高于净值，等待溢价回归", "as_of": "2026-08-10"},
+      "attention_reasons": [{"kind": "premium", "text": "QDII 溢价处于近 180 日 97% 分位"}],
+      "risk_notes": ["高溢价可能在净值不变时单独回落"],
+      "personal": {"position_market_value": null, "plan_frequency": null, "plan_amount": null, "plan_status": null, "target_weight": null, "allocation_status": "示例分析", "cash_status": null},
+      "history": [],
+      "market_chart": {
+        "period_days": 365,
+        "is_qdii": true,
+        "nav_source": "unit_nav",
+        "price": [{"date": "2025-08-10", "value": 1.82}, {"date": "2026-02-10", "value": 2.08}, {"date": "2026-08-10", "value": 2.274}],
+        "nav": [{"date": "2025-08-10", "value": 1.80}, {"date": "2026-02-10", "value": 2.02}, {"date": "2026-08-10", "value": 2.012}],
+        "premium": [{"date": "2025-08-10", "value": 1.1}, {"date": "2026-02-10", "value": 2.97}, {"date": "2026-08-10", "value": 13.01}],
+        "premium_statistics": {"current": 13.01, "highest": 14.2, "lowest": -0.4, "average": 2.3, "status": "极端偏高"}
+      }
+    }
+  }
+}

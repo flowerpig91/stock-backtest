@@ -1,0 +1,67 @@
+{
+  "demo": true,
+  "data_version": "2026-08-v1",
+  "generated_at": "2026-08-10T09:30:00+08:00",
+  "dashboard": {
+    "as_of": "2026-08-10",
+    "asset": null,
+    "funding_status": null,
+    "investment_status": {
+      "stage": "示例成长记录",
+      "stage_code": "demo",
+      "current_action": "观察市场，保持长期节奏",
+      "investment_started_at": "2026-04-05",
+      "investment_days": 128
+    },
+    "today_plan": [],
+    "weekly_plan": [],
+    "investment_guide": {
+      "market_label": "3 个观察机会",
+      "regular_action": "先理解规则，再建立自己的计划",
+      "items": []
+    },
+    "data_status": "demo",
+    "market_overview": null,
+    "schedule": null
+  },
+  "opportunities": {
+    "as_of": "2026-08-10",
+    "summary": {
+      "opportunity_count": 3,
+      "waiting_count": 1,
+      "normal_count": 0,
+      "data_pending_count": 0
+    },
+    "items": [
+      {
+        "code": "510300",
+        "name": "中国资产",
+        "opportunity_label": "观察",
+        "market_reason": "3 个标的进入观察区域",
+        "region": "cn",
+        "data_status": "fresh"
+      },
+      {
+        "code": "513100",
+        "name": "海外资产",
+        "opportunity_label": "等待",
+        "market_reason": "QDII 溢价偏高",
+        "region": "overseas",
+        "data_status": "fresh"
+      }
+    ]
+  },
+  "latest_notification": {
+    "id": 900001,
+    "category": "market_alert",
+    "scene": "daily_market_scan",
+    "message_type": "market_watch_report",
+    "severity": "warning",
+    "title": "纳指100ETF溢价处于极端区域",
+    "summary": "暂停额外增强，等待溢价回归",
+    "content": "当前溢价 13.01%，处于近 180 日 97% 分位。",
+    "occurred_at": "2026-08-10T09:30:00+08:00",
+    "read_at": null,
+    "created_at": "2026-08-10T09:30:00+08:00"
+  }
+}

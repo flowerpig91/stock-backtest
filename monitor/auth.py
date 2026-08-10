@@ -13,7 +13,7 @@ import os
 import secrets
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import inspect, select, text
 
 from monitor import config
 from monitor.database.orm_base import session_scope
@@ -114,12 +114,53 @@ def authenticate(username: str, password: str) -> UserOrm | None:
         return user
 
 
+def get_user_by_email(email: str) -> UserOrm | None:
+    with session_scope() as session:
+        user = session.scalar(select(UserOrm).where(UserOrm.email == email))
+        if user:
+            session.expunge(user)
+        return user
+
+
+def create_email_user(
+    email: str, display_name: str = "", privacy_policy_version: str = "",
+) -> UserOrm:
+    """创建邮箱用户；随机密码不可用于登录，仅保留旧密码字段兼容。"""
+    username = "email_" + hashlib.sha256(email.encode()).hexdigest()[:24]
+    now = _iso(_now())
+    with session_scope() as session:
+        existing = session.scalar(select(UserOrm).where(UserOrm.email == email))
+        if existing:
+            raise ValueError("该邮箱已注册")
+        user = UserOrm(
+            username=username, email=email,
+            password_hash=hash_password(secrets.token_urlsafe(48)),
+            privacy_policy_version=privacy_policy_version,
+            privacy_accepted_at=now,
+            display_name=display_name.strip() or email.split("@", 1)[0],
+            role="user", status="active", created_at=now,
+        )
+        session.add(user)
+        session.flush()
+        session.expunge(user)
+        return user
+
+
 def get_user(user_id: int) -> UserOrm | None:
     with session_scope() as session:
         user = session.get(UserOrm, user_id)
         if user:
             session.expunge(user)
         return user
+
+
+def is_session_active(session_id: int, user_id: int) -> bool:
+    with session_scope() as session:
+        record = session.get(UserSessionOrm, session_id)
+        return bool(
+            record and record.user_id == user_id and not record.revoked_at
+            and datetime.fromisoformat(record.expires_at) > _now()
+        )
 
 
 def issue_tokens(user: UserOrm, device_id: str | None = None) -> dict:
@@ -190,5 +231,46 @@ def change_password(user_id: int, current_password: str, new_password: str) -> b
 def public_user(user: UserOrm) -> dict:
     return {
         "id": user.id, "username": user.username,
-        "display_name": user.display_name, "role": user.role,
+        "email": user.email, "display_name": user.display_name, "role": user.role,
     }
+
+
+def delete_account(user_id: int) -> None:
+    """硬删除用户私有事实，保留公共 ETF 与市场数据。"""
+    with session_scope() as session:
+        bind = session.get_bind()
+        inspector = inspect(bind)
+        tables = set(inspector.get_table_names())
+
+        # 先删除没有 user_id、但从属于用户实体的记录。
+        if {"portfolio_allocations", "user_portfolios"}.issubset(tables):
+            session.execute(text(
+                "DELETE FROM portfolio_allocations WHERE portfolio_id IN "
+                "(SELECT id FROM user_portfolios WHERE user_id=:user_id)"
+            ), {"user_id": user_id})
+        if {"notification_delivery", "notification_message"}.issubset(tables):
+            session.execute(text(
+                "DELETE FROM notification_delivery WHERE notification_id IN "
+                "(SELECT id FROM notification_message WHERE user_id=:user_id)"
+            ), {"user_id": user_id})
+
+        # 实际列扫描兼容历史迁移补出的 user_id，不依赖 ORM 是否已映射该列。
+        scoped_tables = []
+        for table_name in tables:
+            if table_name == "users":
+                continue
+            columns = {column["name"] for column in inspector.get_columns(table_name)}
+            if "user_id" in columns:
+                scoped_tables.append(table_name)
+        for table_name in sorted(scoped_tables):
+            session.execute(text(
+                f"DELETE FROM `{table_name}` WHERE user_id=:user_id"
+            ), {"user_id": user_id})
+
+        if "market_data_sync_job" in tables:
+            session.execute(text(
+                "UPDATE market_data_sync_job SET requested_by_user_id=NULL "
+                "WHERE requested_by_user_id=:user_id"
+            ), {"user_id": user_id})
+        session.execute(text("DELETE FROM users WHERE id=:user_id"),
+                        {"user_id": user_id})

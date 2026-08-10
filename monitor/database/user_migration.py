@@ -21,6 +21,11 @@ PRIVATE_TABLES = (
 )
 
 DOMAIN_COLUMNS = {
+    "users": {
+        "email": ("VARCHAR(254) NULL", "TEXT"),
+        "privacy_policy_version": ("VARCHAR(32) NULL", "TEXT"),
+        "privacy_accepted_at": ("VARCHAR(32) NULL", "TEXT"),
+    },
     "etf_info": {
         "instrument_id": ("INTEGER NULL", "INTEGER"),
     },
@@ -80,6 +85,25 @@ def migrate_initial_user() -> int:
     display_name = os.getenv("ETF_INITIAL_DISPLAY_NAME", "管理员").strip()
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    # ORM 已声明新的账号字段，旧库必须先补列，才能安全执行 UserOrm 查询。
+    engine = get_engine()
+    dialect = engine.dialect.name
+    with engine.begin() as connection:
+        existing_tables = set(inspect(connection).get_table_names())
+        if "users" in existing_tables:
+            columns = {
+                column["name"] for column in
+                inspect(connection).get_columns("users")
+            }
+            for column, definitions in DOMAIN_COLUMNS["users"].items():
+                if column in columns:
+                    continue
+                definition = definitions[0] if dialect == "mysql" else definitions[1]
+                connection.execute(text(
+                    f"ALTER TABLE users ADD COLUMN {column} {definition}"
+                ))
+                logger.info("账号迁移：users 补充 %s", column)
+
     with session_scope() as session:
         user = session.scalar(select(UserOrm).where(UserOrm.username == username))
         if user is None:
@@ -93,8 +117,6 @@ def migrate_initial_user() -> int:
             logger.info("已创建初始用户：%s", username)
         user_id = int(user.id)
 
-    engine = get_engine()
-    dialect = engine.dialect.name
     with engine.begin() as connection:
         existing_tables = set(inspect(connection).get_table_names())
         for table, additions in DOMAIN_COLUMNS.items():
@@ -109,6 +131,16 @@ def migrate_initial_user() -> int:
                     f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
                 ))
                 logger.info("领域迁移：%s 补充 %s", table, column)
+        if "users" in existing_tables and dialect == "mysql":
+            unique_names = {
+                item.get("name") for item in
+                inspect(connection).get_unique_constraints("users")
+            }
+            if "uq_users_email" not in unique_names:
+                connection.execute(text(
+                    "ALTER TABLE users ADD CONSTRAINT uq_users_email UNIQUE (email)"
+                ))
+                logger.info("账号迁移：users 增加邮箱唯一约束")
         if "user_sessions" in existing_tables:
             session_columns = {
                 column["name"]

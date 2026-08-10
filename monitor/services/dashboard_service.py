@@ -12,17 +12,21 @@ from datetime import date as _date, timedelta
 from monitor import database as db
 from monitor import snapshot_service
 
+DASHBOARD_USER_SCOPE_VERSION = "user-scope-v2"
+
 
 def get_dashboard(user_id: int) -> dict:
     today = _date.today().isoformat()
     cached = snapshot_service.latest_dashboard(user_id, today)
-    if cached is not None:
-        return _attach_homepage_runtime(cached)
-    result = build_dashboard()
-    return _attach_homepage_runtime(snapshot_service.attach_snapshot_chain(user_id, result))
+    if (cached is not None
+            and cached.get("user_scope_version") == DASHBOARD_USER_SCOPE_VERSION):
+        return _attach_homepage_runtime(cached, user_id)
+    result = build_dashboard(user_id)
+    return _attach_homepage_runtime(
+        snapshot_service.attach_snapshot_chain(user_id, result), user_id)
 
 
-def build_dashboard() -> dict:
+def build_dashboard(user_id: int | None = None) -> dict:
     from monitor import discipline as disc
     from monitor.portfolio import asset_calculator as ac
     from monitor.strategy import allocation as alloc_mod
@@ -30,6 +34,7 @@ def build_dashboard() -> dict:
     from monitor import investment_budget
 
     today = _date.today().strftime("%Y-%m-%d")
+    relevant_codes = _user_instrument_codes(user_id)
 
     # 资产：用最近一次落库的价格估值，不发实时请求。财富规划也复用此口径。
     asset = ac.calculate_from_stored_prices(today)
@@ -40,8 +45,14 @@ def build_dashboard() -> dict:
 
     name_by_code = {e.code: e.name for e in db.all_etf_info()}
     recent_reports = db.get_daily_reports(days=30)
-    reports = [r for r in recent_reports if r["date"] == today]
-    guide_reports = _latest_report_per_code(recent_reports)
+    reports = [
+        r for r in recent_reports
+        if r["date"] == today and r["code"] in relevant_codes
+    ]
+    guide_reports = [
+        r for r in _latest_report_per_code(recent_reports)
+        if r["code"] in relevant_codes
+    ]
     opportunity = {r["code"] for r in guide_reports
                    if r["position_zone"] in ("low", "extreme")}
     allocation = alloc_mod.evaluate_allocation(
@@ -50,16 +61,19 @@ def build_dashboard() -> dict:
     discipline_stats = disc.compute_discipline(period="ytd")
     # 定时扫描通常在交易时段执行。扫描前也应能展示今日计划与规则，因此规则指南
     # 回退到每只标的最近一次落库报告；状态卡仍只展示当天扫描结果。
-    guide = _investment_guide(guide_reports, asset, cash, cash_plan, name_by_code)
+    guide = _investment_guide(
+        guide_reports, asset, cash, cash_plan, name_by_code,
+        user_id=user_id, allowed_codes=relevant_codes)
     _freeze_today_advice(guide, cash_plan, current_budget)
-    today_plan = _today_plan(reports, name_by_code, guide)
-    weekly_plan = _weekly_plan(name_by_code)
+    today_plan = _today_plan(reports, name_by_code, guide, user_id=user_id)
+    weekly_plan = _weekly_plan(name_by_code, user_id=user_id)
     _sync_guide_execution_summary(guide, today_plan)
     _attach_short_action_labels(guide)
     current_budget = investment_budget.budget_summary(today[:7])
 
     return {
         "as_of": today,
+        "user_scope_version": DASHBOARD_USER_SCOPE_VERSION,
         "asset": asset,
         "cash": cash,
         "cash_plan": cash_plan,
@@ -77,11 +91,11 @@ def build_dashboard() -> dict:
             period=today[:7], as_of=_date.fromisoformat(today)),
         "investment_budget": current_budget,
         "wealth_glance": _wealth_glance(),
-        "market_overview": _market_overview(guide),
+        "market_overview": _market_overview(guide, user_id),
     }
 
 
-def _market_overview(guide: dict) -> dict:
+def _market_overview(guide: dict, user_id: int | None = None) -> dict:
     items = guide.get("items") or []
     opportunity_count = sum(
         1 for item in items
@@ -95,7 +109,11 @@ def _market_overview(guide: dict) -> dict:
     )
     grouped = {"china": [], "overseas": []}
     for item in items:
-        watched = db.get_watch_item(item.get("code") or "") or {}
+        code = item.get("code") or ""
+        watched = (
+            db.get_watch_item(code, user_id) if user_id is not None
+            else db.get_watch_item(code)
+        ) or {}
         region = str(watched.get("region") or "cn").lower()
         key = "overseas" if region in {"us", "overseas", "global"} else "china"
         grouped[key].append(item)
@@ -140,25 +158,53 @@ def _market_overview(guide: dict) -> dict:
     }
 
 
-def _attach_homepage_runtime(dashboard: dict) -> dict:
+def _attach_homepage_runtime(dashboard: dict, user_id: int) -> dict:
     """在快照上覆盖会随调度器变化的时间事实。"""
     from copy import deepcopy
     from monitor import scheduler_status
 
     result = deepcopy(dashboard)
+    relevant_codes = _user_instrument_codes(user_id)
+    guide = result.setdefault("investment_guide", {})
+    guide["items"] = [
+        item for item in (guide.get("items") or [])
+        if item.get("code") in relevant_codes
+    ]
+    for key in ("status_cards",):
+        if key in result:
+            result[key] = [
+                item for item in (result.get(key) or [])
+                if item.get("code") in relevant_codes
+            ]
     schedule = scheduler_status.homepage_schedule()
     result["schedule"] = schedule
-    if "weekly_plan" not in result:
-        names = {item.code: item.name for item in db.all_etf_info()}
-        result["weekly_plan"] = _weekly_plan(names)
-    market = result.setdefault("market_overview", {})
+    # 计划是用户私有的实时事实，不能复用旧快照中仅凭 code 留下的数据。
+    names = {item.code: item.name for item in db.all_etf_info()}
+    result["today_plan"] = _today_plan([], names, guide, user_id=user_id)
+    result["weekly_plan"] = _weekly_plan(names, user_id=user_id)
+    market = _market_overview(guide, user_id)
+    result["market_overview"] = market
     market["updated_at"] = schedule["last_scan_completed_at"]
     market["next_check_at"] = schedule["next_check_at"]
     market["data_status"] = (
         "fresh" if schedule["last_scan_completed_at"] else "waiting_for_first_scan"
     )
-    _attach_short_action_labels(result.get("investment_guide") or {})
+    _attach_short_action_labels(guide)
     return result
+
+
+def _user_instrument_codes(user_id: int | None) -> set[str]:
+    """首页只展示当前用户明确建立关系的标的。"""
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    watched = set(db.watchlist_codes(user_id))
+    plans = {
+        row["code"] for row in db.get_investment_plans(user_id=user_id)
+    }
+    positions = {
+        row.code for row in db.get_positions(user_id, nonzero=True)
+    }
+    return watched | plans | positions
 
 
 def _short_action_label(action: str | None) -> str:
@@ -191,17 +237,17 @@ def _attach_short_action_labels(guide: dict) -> None:
         item["action_short_label"] = _short_action_label(item.get("action"))
 
 
-def _weekly_plan(name_by_code: dict[str, str]) -> list[dict]:
+def _weekly_plan(name_by_code: dict[str, str],
+                 user_id: int | None = None) -> list[dict]:
     """返回从明天开始未来 7 天的执行实例，避免与今日行动重复。"""
     from monitor import plan_execution_service as execution_service
 
     today = _date.today()
     start = today + timedelta(days=1)
     end = today + timedelta(days=7)
-    execution_service.generate_execution_instances(start, end)
-    # 首个参数是 user_id；日期必须使用关键字传递。用户范围由请求上下文提供。
+    execution_service.generate_execution_instances(user_id, start, end)
     rows = execution_service.refresh_execution_statuses(
-        start=start, end=end, as_of=today)
+        user_id=user_id, start=start, end=end, as_of=today)
     status_labels = {
         "not_started": "尚未开始", "pending": "待执行", "completed": "已执行",
         "waited": "按规则等待", "skipped": "已跳过", "missed": "未完成",
@@ -234,8 +280,11 @@ def _latest_report_per_code(reports: list[dict]) -> list[dict]:
     return [latest[code] for code in sorted(latest)]
 
 
-def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: dict,
-                      name_by_code: dict[str, str]) -> dict:
+def _investment_guide(
+    reports: list[dict], asset: dict, cash: dict, cash_plan: dict,
+    name_by_code: dict[str, str], user_id: int | None = None,
+    allowed_codes: set[str] | None = None,
+) -> dict:
     """准备事实输入，最终判断全部委托给 portfolio_advice 规则引擎。"""
     from monitor.discipline import is_plan_due_on
     from monitor.strategy import allocation as alloc_mod
@@ -245,7 +294,9 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
 
     advice_config = config_from_params(
         db.get_strategy_params("investment_rule"), db.get_strategy_params("premium"))
-    raw_plans = {p["code"]: p for p in db.get_investment_plans()}
+    raw_plans = {
+        p["code"]: p for p in db.get_investment_plans(user_id=user_id)
+    }
     due_codes = {code for code, plan in raw_plans.items()
                  if is_plan_due_on(plan, _date.today())}
     targets = {t["code"]: t for t in db.all_asset_allocation()}
@@ -253,8 +304,13 @@ def _investment_guide(reports: list[dict], asset: dict, cash: dict, cash_plan: d
     # 规则匹配的对象来自当前配置，而不是依赖“今天是否已经生成报告”。这样新的一天
     # 在定时扫描前、以及新建计划暂时没有日报时，都不会得到一块空白区域。
     configured_codes = (
-        set(report_by_code) | set(raw_plans) | set(targets) | set(db.watchlist_codes())
+        set(report_by_code) | set(raw_plans) | set(targets)
+        | set(db.watchlist_codes(user_id))
     )
+    if allowed_codes is not None:
+        configured_codes &= allowed_codes
+        targets = {code: row for code, row in targets.items()
+                   if code in allowed_codes}
     opportunity_codes = {
         r["code"] for r in reports if r.get("position_zone") in ("low", "extreme")
     }
@@ -451,7 +507,8 @@ def trigger_scan(user_id: int, codes: list[str] | None = None, notify: bool = Fa
 # ─────────────────────────── 组装 ──────────────────────────────────
 
 def _today_plan(reports: list[dict], name_by_code: dict,
-                guide: dict | None = None) -> list[dict]:
+                guide: dict | None = None,
+                user_id: int | None = None) -> list[dict]:
     """今日该投哪些：只列当天是执行日、且计划为 active 的标的。
     status='建议暂停' 只是当天的**建议**（溢价过高等），不会改动用户的计划开关。
 
@@ -465,16 +522,16 @@ def _today_plan(reports: list[dict], name_by_code: dict,
     from monitor import plan_execution_service as execution_service
     advice_by_code = {a["code"]: a for a in (guide or {}).get("items", [])}
     today = _date.today().isoformat()
-    execution_service.generate_execution_instances(today, today)
+    execution_service.generate_execution_instances(user_id, today, today)
     executions = execution_service.refresh_execution_statuses(
-        start=today, end=today, as_of=today)
+        user_id=user_id, start=today, end=today, as_of=today)
     execution_by_code = {
         row["code"]: row for row in executions
         if row.get("scheduled_date") == today
     }
 
     out = []
-    for plan in db.get_investment_plans():
+    for plan in db.get_investment_plans(user_id=user_id):
         if not is_plan_due_on(plan, _date.today()):
             continue
 

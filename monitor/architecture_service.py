@@ -658,7 +658,7 @@ def opportunities(user_id: int, limit: int) -> dict:
     result = snapshot_service.opportunities(user_id, limit)
     if result["as_of"] is None:
         snapshot_service.attach_snapshot_chain(
-            user_id, dashboard_service.build_dashboard())
+            user_id, dashboard_service.build_dashboard(user_id))
         result = snapshot_service.opportunities(user_id, limit)
     return result
 

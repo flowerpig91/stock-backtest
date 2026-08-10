@@ -14,9 +14,11 @@ class DashboardScheduleTest(unittest.TestCase):
     @patch("monitor.plan_execution_service.refresh_execution_statuses", return_value=[])
     @patch("monitor.plan_execution_service.generate_execution_instances", return_value=[])
     def test_weekly_plan_passes_dates_as_keywords(self, _generate, refresh):
-        self.assertEqual(_weekly_plan({}), [])
+        self.assertEqual(_weekly_plan({}, user_id=23), [])
+        self.assertEqual(_generate.call_args.args[0], 23)
         args, kwargs = refresh.call_args
         self.assertEqual(args, ())
+        self.assertEqual(kwargs["user_id"], 23)
         self.assertIn("start", kwargs)
         self.assertIn("end", kwargs)
         self.assertIn("as_of", kwargs)
@@ -60,6 +62,22 @@ class DashboardScheduleTest(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["amount"], 1000)
         self.assertEqual(result[0]["status"], "待执行")
+
+    @patch("monitor.discipline.is_plan_due_on", return_value=True)
+    @patch("web.routers.dashboard.db.get_investment_plans", return_value=[])
+    @patch("monitor.plan_execution_service.generate_execution_instances", return_value=[])
+    @patch("monitor.plan_execution_service.refresh_execution_statuses", return_value=[])
+    def test_today_plan_uses_explicit_user_scope(
+        self, refresh, generate, plans, _due,
+    ):
+        self.assertEqual(
+            _today_plan([], {}, {"items": []}, user_id=29),
+            [],
+        )
+        generate.assert_called_once()
+        self.assertEqual(generate.call_args.args[0], 29)
+        self.assertEqual(refresh.call_args.kwargs["user_id"], 29)
+        plans.assert_called_once_with(user_id=29)
 
     @patch("web.routers.dashboard.db.get_watch_item")
     def test_market_overview_counts_opportunities_and_waiting(self, watch_item):

@@ -459,6 +459,9 @@ def set_strategy_param(strategy_name: str, param_name: str, value: float) -> Non
 
 def get_investment_plans(active_only: bool = False,
                          user_id: int | None = None) -> list[dict]:
+    if user_id is None:
+        from monitor.user_scope import current_user_id
+        user_id = current_user_id()
     q = ("SELECT code,instrument_id,frequency,normal_amount,boost_ratio,weekday,status,start_date"
          " FROM investment_plan")
     conditions = []
@@ -477,6 +480,9 @@ def get_investment_plans(active_only: bool = False,
 
 
 def get_investment_plan(code: str, user_id: int | None = None) -> dict | None:
+    if user_id is None:
+        from monitor.user_scope import current_user_id
+        user_id = current_user_id()
     with get_conn() as conn:
         sql = ("SELECT code,instrument_id,frequency,normal_amount,boost_ratio,weekday,status,start_date"
                " FROM investment_plan WHERE code=?")

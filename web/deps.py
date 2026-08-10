@@ -25,6 +25,10 @@ async def current_user(
     try:
         claims = auth.decode_access_token(authorization.split(" ", 1)[1].strip())
         user = auth.get_user(int(claims["sub"]))
+        session_id = claims.get("sid")
+        if session_id is not None and not auth.is_session_active(
+                int(session_id), int(claims["sub"])):
+            user = None
     except (RuntimeError, ValueError, TypeError):
         user = None
     if not user or user.status != "active":

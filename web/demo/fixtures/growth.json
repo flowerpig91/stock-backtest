@@ -1,0 +1,39 @@
+{
+  "demo": true,
+  "data_version": "2026-08-v1",
+  "generated_at": "2026-08-10T09:30:00+08:00",
+  "discipline": {
+    "period": "ytd",
+    "total": {
+      "planned_count": 50,
+      "completed_count": 48,
+      "missed": 1,
+      "skipped": 1,
+      "waited": 0,
+      "execution_rate": 0.96,
+      "planned_amount": 48000,
+      "actual_amount": 48000
+    },
+    "items": []
+  },
+  "dashboard": {
+    "as_of": "2026-08-10",
+    "asset": null,
+    "investment_status": {
+      "stage": "示例成长记录",
+      "stage_code": "demo",
+      "current_action": "长期坚持",
+      "investment_started_at": "2026-04-05",
+      "investment_days": 128
+    },
+    "today_plan": [],
+    "weekly_plan": [],
+    "data_status": "demo"
+  },
+  "asset_analytics": null,
+  "milestones": [
+    {"title": "开始记录", "date": "2026-04-05"},
+    {"title": "坚持 30 天", "date": "2026-05-04"},
+    {"title": "累计执行 48 次", "date": "2026-08-10"}
+  ]
+}

@@ -231,6 +231,13 @@ def invalidate_all_dashboards() -> None:
 
 def opportunities(user_id: int, limit: int = 100) -> dict:
     """Read latest saved public facts joined to this user's saved decisions."""
+    relevant_codes = (
+        set(db.watchlist_codes(user_id))
+        | {row["code"] for row in db.get_investment_plans(user_id=user_id)}
+        | {row.code for row in db.get_positions(user_id, nonzero=True)}
+    )
+    if not relevant_codes:
+        return _empty_opportunities()
     with session_scope() as session:
         latest_date = session.scalar(
             select(EtfOpportunitySnapshotOrm.date).join(
@@ -255,13 +262,16 @@ def opportunities(user_id: int, limit: int = 100) -> dict:
                 EtfOpportunitySnapshotOrm.code,
             ).limit(limit)
         ).all()
-        watched_codes = set(db.watchlist_codes())
+        watched_codes = set(db.watchlist_codes(user_id))
         items = []
         for market, decision in rows:
+            if market.code not in relevant_codes:
+                continue
             info = db.get_etf_info(market.code)
-            position = db.get_position(None, market.code)
-            plan = db.get_investment_plan(market.code)
-            watch = db.get_watch_item(market.code) if market.code in watched_codes else None
+            position = db.get_position(user_id, market.code)
+            plan = db.get_investment_plan(market.code, user_id)
+            watch = db.get_watch_item(
+                market.code, user_id) if market.code in watched_codes else None
             items.append({
                 "code": market.code,
                 "name": info.name if info else market.code,

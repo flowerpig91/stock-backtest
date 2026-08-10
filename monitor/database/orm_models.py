@@ -736,10 +736,16 @@ class SystemConfigOrm(Base):
 
 class UserOrm(Base):
     __tablename__ = "users"
-    __table_args__ = (UniqueConstraint("username", name="uq_users_username"),)
+    __table_args__ = (
+        UniqueConstraint("username", name="uq_users_username"),
+        UniqueConstraint("email", name="uq_users_email"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     username: Mapped[str] = s(64)
+    email: Mapped[str | None] = s(254, nullable=True)
     password_hash: Mapped[str] = s(255)
+    privacy_policy_version: Mapped[str | None] = s(32, nullable=True)
+    privacy_accepted_at: Mapped[str | None] = s(32, nullable=True)
     display_name: Mapped[str] = s(128, default="")
     role: Mapped[str] = s(32, default="user")
     status: Mapped[str] = s(16, default="active")
@@ -1052,7 +1058,10 @@ COMMON_COLUMN_COMMENTS = {
     "key": "配置键",
     "value": "配置值",
     "username": "登录账号，系统内唯一",
+    "email": "登录邮箱，标准化后系统内唯一",
     "password_hash": "不可逆密码摘要",
+    "privacy_policy_version": "用户同意的隐私政策版本",
+    "privacy_accepted_at": "用户同意隐私政策时间",
     "display_name": "用户显示名称",
     "role": "用户角色：admin或user",
     "user_id": "所属用户ID",
