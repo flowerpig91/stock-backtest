@@ -9,7 +9,7 @@ from web.schemas import PlanIn
 
 class WatchlistPlanIndependenceTests(unittest.TestCase):
     def _body(self):
-        return PlanIn(code="159516", frequency="weekly", normal_amount=1000,
+        return PlanIn(code="159516", frequency="weekly", amount=1000,
                       boost_ratio=1.0, weekday="1", status="active",
                       start_date="2026-08-01")
 

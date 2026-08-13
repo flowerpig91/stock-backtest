@@ -7,9 +7,34 @@ from monitor.services.errors import ValidationError
 from monitor.database.orm_base import transactional
 
 
-def get_allocation() -> dict:
+def portfolio_targets(user_id: int | None = None) -> tuple[list[dict], float]:
+    """Return legacy-shaped ETF internal weights from the canonical portfolio."""
+    from monitor import architecture_service
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    portfolio = architecture_service.portfolio_detail(user_id)
+    allocations = portfolio.get("allocations") or []
+    cash_target = sum(float(row.get("target_weight") or 0) for row in allocations
+                      if row.get("asset_type") == "cash")
+    equity_total = max(0.0, 1.0 - cash_target)
+    targets = [{
+        "code": row["asset_key"], "category": "未分类",
+        "target_weight": (float(row.get("target_weight") or 0) / equity_total
+                          if equity_total > 0 else 0.0),
+        "min_weight": (float(row["min_weight"]) / equity_total
+                       if row.get("min_weight") is not None and equity_total > 0 else None),
+        "max_weight": (float(row["max_weight"]) / equity_total
+                       if row.get("max_weight") is not None and equity_total > 0 else None),
+    } for row in allocations if row.get("asset_type") == "etf"]
+    return targets, cash_target
+
+
+def get_allocation(user_id: int | None = None) -> dict:
     from monitor.portfolio import asset_calculator as ac
     from monitor.strategy import allocation as allocation_rules
+    from monitor.user_scope import scoped_user_id
+
+    user_id = scoped_user_id(user_id)
 
     today = date.today().isoformat()
     positions = db.get_positions(nonzero=True)
@@ -24,11 +49,12 @@ def get_allocation() -> dict:
         row["code"] for row in reports
         if row["position_zone"] in ("low", "extreme")
     }
-    targets = db.all_asset_allocation()
+    targets, cash_target = portfolio_targets(user_id)
     deviations = allocation_rules.evaluate_allocation(
-        asset, targets, names, opportunity)
-    config = db.get_strategy_params("allocation")
-    cash_target = (config.get("cash_target_weight") or 0.0) / 100.0
+        asset, targets, names, opportunity, {
+            **db.get_strategy_params("allocation"),
+            "cash_target_weight": cash_target * 100.0,
+        })
     target_total = sum(row.get("target_weight") or 0.0 for row in targets)
     cash_actual = asset["cash"] / asset["total_asset"] if asset["total_asset"] else 0.0
     equity_actual = 1.0 - cash_actual if asset["total_asset"] else 0.0
@@ -73,37 +99,59 @@ def get_allocation() -> dict:
 
 @transactional
 def set_allocation(user_id: int, data: dict) -> dict:
+    from monitor import architecture_service
     target = data["target_weight"]
     if data.get("max_weight") is not None and data["max_weight"] < target:
         raise ValidationError("max_weight 不能小于 target_weight")
     if data.get("min_weight") is not None and data["min_weight"] > target:
         raise ValidationError("min_weight 不能大于 target_weight")
-    existing = db.get_asset_allocation(data["code"])
-    current_weight = (existing or {}).get("target_weight") or 0.0
-    other_total = sum(
-        row.get("target_weight") or 0.0 for row in db.all_asset_allocation()
-        if row["code"] != data["code"]
+    portfolio = architecture_service.portfolio_detail(user_id)
+    cash_target = sum(
+        float(row.get("target_weight") or 0) for row in portfolio["allocations"]
+        if row.get("asset_type") == "cash")
+    equity_total = 1.0 - cash_target
+    total_weight = target * equity_total
+    result = architecture_service.set_portfolio_allocation(
+        user_id, "etf", data["code"], total_weight,
+        (data.get("min_weight") * equity_total
+         if data.get("min_weight") is not None else None),
+        (data.get("max_weight") * equity_total
+         if data.get("max_weight") is not None else None),
     )
-    if other_total + target > 1.000001 and target > current_weight:
-        raise ValidationError("ETF 权益内部目标比例合计不能超过 100%")
-    db.set_asset_allocation(
-        data["code"], target, data.get("category", ""),
-        data.get("max_weight"), data.get("min_weight"))
-    snapshot_service.invalidate_dashboard(user_id)
-    return db.get_asset_allocation(data["code"])
+    row = next(item for item in result["allocations"]
+               if item["asset_type"] == "etf" and item["asset_key"] == data["code"])
+    return {
+        "code": row["asset_key"], "category": data.get("category", ""),
+        "target_weight": target, "min_weight": data.get("min_weight"),
+        "max_weight": data.get("max_weight"),
+    }
 
 
 @transactional
 def set_cash_allocation(user_id: int, target_weight: float) -> dict:
-    db.set_strategy_param("allocation", "cash_target_weight", target_weight * 100.0)
-    snapshot_service.invalidate_dashboard(user_id)
-    target_total = sum(
-        row.get("target_weight") or 0.0 for row in db.all_asset_allocation())
+    from monitor import architecture_service
+    portfolio = architecture_service.portfolio_detail(user_id)
+    etfs = [row for row in portfolio["allocations"] if row["asset_type"] == "etf"]
+    old_equity_total = sum(float(row["target_weight"]) for row in etfs)
+    new_equity_total = 1.0 - target_weight
+    allocations = []
+    for row in etfs:
+        ratio = float(row["target_weight"]) / old_equity_total if old_equity_total else 0.0
+        allocations.append({
+            "asset_type": "etf", "asset_key": row["asset_key"],
+            "target_weight": ratio * new_equity_total,
+            "min_weight": None, "max_weight": None,
+        })
+    allocations.append({
+        "asset_type": "cash", "asset_key": "cash",
+        "target_weight": target_weight, "min_weight": None, "max_weight": None,
+    })
+    architecture_service.replace_portfolio_allocations(user_id, allocations)
     return {
         "cash_target_weight": target_weight,
         "equity_target_weight": round(1.0 - target_weight, 6),
-        "asset_target_total": round(target_total, 6),
-        "unallocated_weight": round(1.0 - target_total, 6),
+        "asset_target_total": 1.0,
+        "unallocated_weight": 0.0,
     }
 
 

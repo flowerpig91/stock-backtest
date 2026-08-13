@@ -85,19 +85,8 @@ def _submit_close_daily_jobs() -> list[int]:
 
 def _active_market_codes() -> list[str]:
     """系统级采集范围：所有用户关注、启用计划和非零持仓的公共代码并集。"""
-    from sqlalchemy import text
-    from monitor.database.orm_base import session_scope
-
-    with session_scope() as session:
-        rows = session.execute(text(
-            "SELECT DISTINCT i.symbol FROM instrument i JOIN ("
-            "SELECT instrument_id FROM user_watchlist WHERE status='active' "
-            "UNION SELECT instrument_id FROM investment_plan WHERE status='active' "
-            "UNION SELECT instrument_id FROM portfolio WHERE shares>0"
-            ") active ON active.instrument_id=i.instrument_id "
-            "WHERE i.status='active' ORDER BY i.symbol"
-        )).scalars().all()
-    return [str(code) for code in rows if code]
+    from monitor.market_data.observation_worker import active_codes
+    return active_codes()
 
 
 def run_market_data_worker() -> None:

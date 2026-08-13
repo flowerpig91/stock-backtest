@@ -59,7 +59,6 @@ def submit_code_daily_sync(code: str, *, trigger_type: str,
     """Submit using the current catalog, shared by watch/plan/position triggers."""
     from monitor import config, database as db
     info = db.get_etf_info(code)
-    watch = db.get_watch_item(code)
     market = normalize_market(
         info.market if info else "CN")
     end = end_date or date.today()
@@ -68,7 +67,7 @@ def submit_code_daily_sync(code: str, *, trigger_type: str,
         symbol=code, market=market, start_date=end - timedelta(days=days),
         end_date=end, adjustment=Adjustment.FORWARD,
         trigger_type=trigger_type, priority=priority,
-        name=info.name if info else (watch.get("name", "") if watch else ""),
+        name=info.name if info else code,
         currency=info.currency if info else None,
         requested_by_user_id=requested_by_user_id, enqueue=enqueue,
     )

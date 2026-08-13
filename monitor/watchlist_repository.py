@@ -6,9 +6,7 @@ from datetime import datetime
 from sqlalchemy import select
 
 from monitor.database.orm_base import session_scope
-from monitor.database.orm_models import (
-    EtfCatalogOrm, EtfInfoOrm, InstrumentOrm, UserWatchlistOrm,
-)
+from monitor.database.orm_models import EtfCatalogOrm, InstrumentOrm, UserWatchlistOrm
 
 
 def _now() -> str:
@@ -33,6 +31,7 @@ def ensure_active(user_id: int, instrument_id: int) -> dict:
         elif restored:
             row.status = "active"
             row.updated_at = now
+            row.deleted_at = None
         session.flush()
         return {"id": row.id, "created": created, "restored": restored}
 
@@ -46,29 +45,30 @@ def mark_removed(user_id: int, instrument_id: int) -> bool:
         ))
         if row is None:
             return False
+        now = _now()
         row.status = "removed"
-        row.updated_at = _now()
+        row.updated_at = now
+        row.deleted_at = now
         return True
 
 
 def list_active(user_id: int | None = None) -> list[dict]:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with session_scope() as session:
         stmt = (
-            select(UserWatchlistOrm, InstrumentOrm, EtfCatalogOrm, EtfInfoOrm)
+            select(UserWatchlistOrm, InstrumentOrm, EtfCatalogOrm)
             .join(InstrumentOrm,
                   InstrumentOrm.instrument_id == UserWatchlistOrm.instrument_id)
             .outerjoin(EtfCatalogOrm,
                        EtfCatalogOrm.instrument_id == UserWatchlistOrm.instrument_id)
-            .outerjoin(EtfInfoOrm,
-                       EtfInfoOrm.instrument_id == UserWatchlistOrm.instrument_id)
             .where(UserWatchlistOrm.status == "active")
         )
-        if user_id is not None:
-            stmt = stmt.where(UserWatchlistOrm.user_id == int(user_id))
+        stmt = stmt.where(UserWatchlistOrm.user_id == int(user_id))
         rows = session.execute(stmt.order_by(InstrumentOrm.symbol)).all()
         result = []
-        for relation, instrument, catalog, info in rows:
-            source = catalog or info
+        for relation, instrument, catalog in rows:
+            source = catalog
             result.append({
                 "id": relation.id, "user_id": relation.user_id,
                 "instrument_id": relation.instrument_id,
@@ -82,4 +82,3 @@ def list_active(user_id: int | None = None) -> list[dict]:
 
 def get_active(user_id: int, code: str) -> dict | None:
     return next((row for row in list_active(user_id) if row["code"] == code), None)
-

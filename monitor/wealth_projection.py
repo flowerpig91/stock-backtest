@@ -8,7 +8,7 @@
 
 **不建表，预测结果不落库**：输入全部来自已有事实表——
   current_asset  ← 按数据库中最新价格计算的持仓市值 + 当前现金
-  monthly_invest ← investment_plan（排除 disabled）按频率折算的月度合计
+  monthly_invest ← active investment_plan 按频率折算的月度合计
   annual_return  ← strategy_config('wealth', 'return_*') 三档
 预测本身会过时，把"昨天算出的预测"存进数据库反而是更大的数据陈旧风险，
 不如每次都用最新数据现算。
@@ -51,15 +51,15 @@ def current_asset() -> float:
 
 
 def monthly_invest() -> float:
-    """月度计划投入：investment_plan 按频率折算求和，排除 disabled 的计划。
+    """月度计划投入：仅 active 的 investment_plan 按频率折算求和。
     weekly 按 52/12 折算成月，不用 4 周——一年 52 周不是 48 周，用 4 会低估约 8%。"""
     from monitor import database as db
 
     total = 0.0
     for p in db.get_investment_plans():
-        if p.get("status") == "disabled":
+        if p.get("status") != "active":
             continue
-        amount = p.get("normal_amount") or 0.0
+        amount = p.get("amount") or 0.0
         total += amount * (52 / 12) if p.get("frequency") == "weekly" else amount
     return round(total, 2)
 

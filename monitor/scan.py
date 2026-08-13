@@ -125,7 +125,6 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
         daily_rows.append(report_row)
 
         if record:
-            db.record_price(today, code, snap.get("price"), drawdown.get("pct_from_high"))
             daily_report.persist(report_row, range_rows)
             if premium is not None:
                 premium_monitor.record(today, code, premium)
@@ -153,8 +152,13 @@ def run_scan(codes: list[str] | None = None, record: bool = True,
                                   f"现金流计划不足 — {cash_plan['action']}",
                                   record, value=cash_plan["remaining_after"]))
 
-    targets = db.all_asset_allocation()
-    alloc = allocation.evaluate_allocation(asset, targets, name_by_code, opportunity_codes)
+    from monitor.services.allocation_service import portfolio_targets
+    targets, cash_target = portfolio_targets()
+    alloc = allocation.evaluate_allocation(
+        asset, targets, name_by_code, opportunity_codes, {
+            **db.get_strategy_params("allocation"),
+            "cash_target_weight": cash_target * 100.0,
+        })
     # 每只 ETF 只形成一条资产级综合信号，合并回撤、仓位、现金与溢价。
     alloc_by_code = {row["code"]: row for row in alloc}
     cash_status = {"red": "insufficient", "yellow": "tight", "normal": "sufficient",

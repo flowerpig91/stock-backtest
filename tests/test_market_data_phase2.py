@@ -50,9 +50,8 @@ class MarketDataPhase2Tests(unittest.TestCase):
     @patch("monitor.architecture_service.snapshot_service.invalidate_dashboard")
     @patch("monitor.architecture_service.get_etf")
     @patch("monitor.architecture_service.session_scope")
-    @patch("monitor.architecture_service.sync_catalog_from_legacy")
     def test_adding_watchlist_returns_async_job(
-        self, _sync, scope, get_etf, _invalidate, ensure, submit,
+        self, scope, get_etf, _invalidate, ensure, submit,
     ):
         session = Mock()
         session.scalar.return_value = SimpleNamespace(

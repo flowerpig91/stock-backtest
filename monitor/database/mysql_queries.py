@@ -6,11 +6,12 @@
 from __future__ import annotations
 
 import logging
+import json
 from datetime import datetime, date as _date
 
 from monitor.config import STRATEGY_VERSION
 from monitor.database.models import (
-    EtfInfo, TradeLog, PositionSyncLog, Position, AccountFund, PortfolioSnapshot,
+    EtfInfo, TradeLog, PositionAdjustment, Position, AccountFund, PortfolioSnapshot,
 )
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,7 @@ _STRATEGY_SEED = {
     "cash":     {"red": 10.0, "yellow": 30.0, "green": 50.0},
     "discipline": {"chase_gap": 5.0, "chase_rsi": 70.0,
                    "panic_drop": -20.0, "panic_rsi": 35.0},
-    "allocation": {"over_band": 5.0, "cash_target_weight": 0.0,
+    "allocation": {"over_band": 5.0,
                    "completion_far_below": 0.5, "completion_below": 0.9,
                    "completion_reached": 1.0, "completion_above": 1.1},
     # 首页“投资规则”使用的定投行动系数；状态判断仍由 drawdown 组负责。
@@ -83,13 +84,24 @@ def seed_premium_thresholds() -> None:
 
 def get_etf_info(code: str) -> EtfInfo | None:
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM etf_info WHERE code=?", (code,)).fetchone()
+        row = conn.execute(
+            "SELECT e.code,e.name,COALESCE(e.market,i.market) AS market,e.type,"
+            "e.index_name,COALESCE(e.currency,i.currency) AS currency,e.is_qdii,"
+            "e.instrument_id FROM etf_catalog e LEFT JOIN instrument i "
+            "ON i.instrument_id=e.instrument_id WHERE e.code=? AND e.enabled=1",
+            (code,),
+        ).fetchone()
     return EtfInfo(**dict(row)) if row else None
 
 
 def all_etf_info() -> list[EtfInfo]:
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM etf_info ORDER BY code").fetchall()
+        rows = conn.execute(
+            "SELECT e.code,e.name,COALESCE(e.market,i.market) AS market,e.type,"
+            "e.index_name,COALESCE(e.currency,i.currency) AS currency,e.is_qdii,"
+            "e.instrument_id FROM etf_catalog e LEFT JOIN instrument i "
+            "ON i.instrument_id=e.instrument_id WHERE e.enabled=1 ORDER BY e.code"
+        ).fetchall()
     return [EtfInfo(**dict(r)) for r in rows]
 
 
@@ -98,16 +110,21 @@ def upsert_etf_info(code: str, name: str, market: str = "A股",
                     currency: str = "CNY", is_qdii: bool = False) -> None:
     from monitor.instrument_service import instrument_id_for_code
     instrument_id = instrument_id_for_code(code, name=name)
+    now = _now()
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO etf_info(code,name,market,type,index_name,currency,is_qdii,instrument_id)"
-            " VALUES(?,?,?,?,?,?,?,?)"
+            "INSERT INTO etf_catalog(code,name,market,region,type,index_name,currency,"
+            "is_qdii,instrument_id,enabled,search_keywords,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,1,?,?,?)"
             " ON CONFLICT(code) DO UPDATE SET name=excluded.name,"
             " market=excluded.market,type=excluded.type,index_name=excluded.index_name,"
             " currency=excluded.currency,is_qdii=excluded.is_qdii,"
-            " instrument_id=excluded.instrument_id",
-            (code, name, market, typ, index_name, currency,
-             1 if is_qdii else 0, instrument_id))
+            " instrument_id=excluded.instrument_id,enabled=1,"
+            " search_keywords=excluded.search_keywords,updated_at=excluded.updated_at",
+            (code, name, market,
+             "overseas" if is_qdii or market.upper() in {"QDII", "US", "美股"} else "cn",
+             typ, index_name, currency, 1 if is_qdii else 0, instrument_id,
+             " ".join(filter(None, (code, name, index_name))), now, now))
 
 
 # ─────────────────────────── watchlist ──────────────────────────────
@@ -123,9 +140,9 @@ def watchlist_codes(user_id: int | None = None) -> list[str]:
 
 
 def get_watch_item(code: str, user_id: int | None = None) -> dict:
-    from monitor.watchlist_repository import get_active, list_active
-    row = (get_active(user_id, code) if user_id is not None else
-           next((item for item in list_active() if item["code"] == code), None))
+    from monitor.user_scope import scoped_user_id
+    from monitor.watchlist_repository import get_active
+    row = get_active(scoped_user_id(user_id), code)
     if row:
         return row
     return {"code": code, "name": code, "region": "cn", "qdii": False}
@@ -166,48 +183,50 @@ def get_trades(user_id: int | None = None, code: str | None = None,
     return [TradeLog(**dict(r)) for r in rows]
 
 
-# ─────────────────────── position_sync_logs ─────────────────────────
+# ─────────────────────── 持仓调整事实 ───────────────────────────────
 
-def insert_position_sync(s: PositionSyncLog, user_id: int) -> int:
+def insert_position_adjustment(s: PositionAdjustment, user_id: int) -> int:
     with get_conn() as conn:
         cur = conn.execute(
-            "INSERT INTO position_sync_logs("
-            "date,code,shares,avg_cost,source,note,user_id,instrument_id)"
-            " VALUES(?,?,?,?,?,?,?,?)",
-            (s.date, s.code, s.shares, s.avg_cost, s.source, s.note,
-             user_id, s.instrument_id))
+            "INSERT INTO position_adjustment("
+            "effective_date,code,shares,avg_cost,source,source_reference,note,"
+            "created_at,user_id,instrument_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (s.effective_date, s.code, s.shares, s.avg_cost, s.source,
+             s.source_reference, s.note, s.created_at or _now(), user_id,
+             s.instrument_id))
         return cur.lastrowid
 
 
-def get_latest_sync(user_id: int | None, code: str) -> PositionSyncLog | None:
+def get_latest_adjustment(user_id: int | None, code: str) -> PositionAdjustment | None:
     from monitor.user_scope import scoped_user_id
     user_id = scoped_user_id(user_id)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM position_sync_logs WHERE user_id=? AND code=? "
-            "ORDER BY date DESC, id DESC LIMIT 1",
+            "SELECT * FROM position_adjustment WHERE user_id=? AND code=? "
+            "ORDER BY effective_date DESC, id DESC LIMIT 1",
             (user_id, code)).fetchone()
-    return PositionSyncLog(**dict(row)) if row else None
+    return PositionAdjustment(**dict(row)) if row else None
 
 
-def get_latest_sync_by_instrument(user_id: int, instrument_id: int) -> PositionSyncLog | None:
+def get_latest_adjustment_by_instrument(
+        user_id: int, instrument_id: int) -> PositionAdjustment | None:
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM position_sync_logs "
+            "SELECT * FROM position_adjustment "
             "WHERE user_id=? AND instrument_id=? "
-            "ORDER BY date DESC,id DESC LIMIT 1",
+            "ORDER BY effective_date DESC,id DESC LIMIT 1",
             (user_id, instrument_id)).fetchone()
-    return PositionSyncLog(**dict(row)) if row else None
+    return PositionAdjustment(**dict(row)) if row else None
 
 
-# ─────────────────────────── portfolio ─────────────────────────────
+# ─────────────────────────── position ──────────────────────────────
 # 只有 recalculate_position()（position_service.py）能调用 upsert_position，
 # 其余代码只读，不直接改持仓。
 
 def upsert_position(p: Position, user_id: int) -> None:
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO portfolio(code,shares,avg_cost,cost_method,updated_at,"
+            "INSERT INTO `position`(code,shares,avg_cost,cost_method,updated_at,"
             "position_source,source_as_of,source_reference,user_id,instrument_id)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)"
             " ON CONFLICT(user_id,code) DO UPDATE SET shares=excluded.shares,"
@@ -225,7 +244,7 @@ def get_position(user_id: int | None, code: str) -> Position | None:
     user_id = scoped_user_id(user_id)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT * FROM portfolio WHERE user_id=? AND code=?",
+            "SELECT * FROM `position` WHERE user_id=? AND code=?",
             (user_id, code)).fetchone()
     return Position(**dict(row)) if row else None
 
@@ -233,7 +252,7 @@ def get_position(user_id: int | None, code: str) -> Position | None:
 def get_positions(user_id: int | None = None, nonzero: bool = True) -> list[Position]:
     from monitor.user_scope import scoped_user_id
     user_id = scoped_user_id(user_id)
-    q = "SELECT * FROM portfolio WHERE user_id=?"
+    q = "SELECT * FROM `position` WHERE user_id=?"
     if nonzero:
         q += " AND shares > 0"
     q += " ORDER BY code"
@@ -246,39 +265,12 @@ def all_position_codes() -> list[str]:
     """System scheduler projection: expose only distinct held symbols, never amounts."""
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT DISTINCT code FROM portfolio WHERE shares>0 ORDER BY code"
+            "SELECT DISTINCT code FROM `position` WHERE shares>0 ORDER BY code"
         ).fetchall()
     return [str(row["code"]) for row in rows]
 
 
 # ─────────────────────────── asset_allocation ───────────────────────
-
-def get_asset_allocation(code: str) -> dict | None:
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT * FROM asset_allocation WHERE code=?", (code,)).fetchone()
-    return dict(row) if row else None
-
-
-def all_asset_allocation() -> list[dict]:
-    with get_conn() as conn:
-        rows = conn.execute(
-            "SELECT * FROM asset_allocation WHERE target_weight > 0 ORDER BY code").fetchall()
-    return [dict(r) for r in rows]
-
-
-def set_asset_allocation(code: str, target_weight: float, category: str = "",
-                         max_weight: float | None = None,
-                         min_weight: float | None = None) -> None:
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO asset_allocation(code,category,target_weight,max_weight,min_weight)"
-            " VALUES(?,?,?,?,?)"
-            " ON CONFLICT(code) DO UPDATE SET category=excluded.category,"
-            " target_weight=excluded.target_weight, max_weight=excluded.max_weight,"
-            " min_weight=excluded.min_weight",
-            (code, category, target_weight, max_weight, min_weight))
-
 
 # ─────────────────────────── account_funds ─────────────────────────
 
@@ -415,25 +407,31 @@ def max_total_asset_before(user_id: int | str, date: str | None = None) -> float
 
 # ─────────────────────────── cash_plan ──────────────────────────────
 
-def get_cash_plan() -> dict | None:
+def get_cash_plan(user_id: int | None = None) -> dict | None:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
-        row = conn.execute("SELECT * FROM cash_plan WHERE id=1").fetchone()
+        row = conn.execute(
+            "SELECT * FROM cash_plan WHERE user_id=? LIMIT 1", (user_id,)).fetchone()
     return dict(row) if row else None
 
 
-def set_cash_plan(min_cash: float, monthly_invest_amount: float,
-                  emergency_months: float,
-                  monthly_invest_capacity: float | None = None) -> None:
+def set_cash_plan(user_id: int, min_cash: float, emergency_months: float,
+                  monthly_invest_capacity: float | None = None,
+                  investment_capacity_source: str | None = None) -> None:
+    now = _now()
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO cash_plan(id,min_cash,monthly_invest_amount,emergency_months,"
-            "monthly_invest_capacity) VALUES(1,?,?,?,?)"
-            " ON CONFLICT(id) DO UPDATE SET min_cash=excluded.min_cash,"
-            " monthly_invest_amount=excluded.monthly_invest_amount,"
+            "INSERT INTO cash_plan(user_id,min_cash,emergency_months,"
+            "monthly_invest_capacity,investment_capacity_source,"
+            "capacity_updated_at) VALUES(?,?,?,?,?,?)"
+            " ON CONFLICT(user_id) DO UPDATE SET min_cash=excluded.min_cash,"
             " emergency_months=excluded.emergency_months,"
-            " monthly_invest_capacity=excluded.monthly_invest_capacity",
-            (min_cash, monthly_invest_amount, emergency_months,
-             monthly_invest_capacity))
+            " monthly_invest_capacity=excluded.monthly_invest_capacity,"
+            " investment_capacity_source=excluded.investment_capacity_source,"
+            " capacity_updated_at=excluded.capacity_updated_at",
+            (user_id, min_cash, emergency_months, monthly_invest_capacity,
+             investment_capacity_source, now))
 
 
 # ─────────────────────────── strategy_config ───────────────────────
@@ -457,47 +455,70 @@ def set_strategy_param(strategy_name: str, param_name: str, value: float) -> Non
 
 # ─────────────────────────── investment_plan ───────────────────────
 
+def _plan_dict(row) -> dict:
+    result = dict(row)
+    try:
+        execute = json.loads(result.get("execute_rule") or "{}")
+    except (TypeError, ValueError):
+        execute = {}
+    try:
+        boost = json.loads(result.get("boost_rule") or "{}")
+    except (TypeError, ValueError):
+        boost = {}
+    result["weekday"] = execute.get("weekday")
+    result["start_date"] = execute.get("start_date")
+    result["boost_ratio"] = float(boost.get("max_multiplier") or 1.0)
+    return result
+
+
 def get_investment_plans(active_only: bool = False,
                          user_id: int | None = None) -> list[dict]:
-    if user_id is None:
-        from monitor.user_scope import current_user_id
-        user_id = current_user_id()
-    q = ("SELECT code,instrument_id,frequency,normal_amount,boost_ratio,weekday,status,start_date"
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    q = ("SELECT id,code,instrument_id,amount,frequency,"
+         "execute_rule,boost_rule,status,created_at,updated_at"
          " FROM investment_plan")
-    conditions = []
-    params = []
-    if user_id is not None:
-        conditions.append("user_id=?")
-        params.append(user_id)
+    conditions = ["user_id=?"]
+    params = [user_id]
     if active_only:
-        conditions.append("status != 'disabled'")
+        conditions.append("status='active'")
     if conditions:
         q += " WHERE " + " AND ".join(conditions)
     q += " ORDER BY code"
     with get_conn() as conn:
         rows = conn.execute(q, params).fetchall()
-    return [dict(r) for r in rows]
+    return [_plan_dict(r) for r in rows]
 
 
 def get_investment_plan(code: str, user_id: int | None = None) -> dict | None:
-    if user_id is None:
-        from monitor.user_scope import current_user_id
-        user_id = current_user_id()
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
-        sql = ("SELECT code,instrument_id,frequency,normal_amount,boost_ratio,weekday,status,start_date"
-               " FROM investment_plan WHERE code=?")
-        params = [code]
-        if user_id is not None:
-            sql += " AND user_id=?"
-            params.append(user_id)
-        sql += " ORDER BY user_id LIMIT 1"
+        sql = ("SELECT id,code,instrument_id,amount,frequency,"
+               "execute_rule,boost_rule,status,created_at,updated_at "
+               "FROM investment_plan WHERE user_id=? AND code=? LIMIT 1")
+        params = [user_id, code]
         row = conn.execute(
             sql, params).fetchone()
-    return dict(row) if row else None
+    return _plan_dict(row) if row else None
+
+
+def get_investment_plan_by_id(plan_id: int,
+                              user_id: int | None = None) -> dict | None:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT id,code,instrument_id,amount,frequency,"
+            "execute_rule,boost_rule,status,created_at,updated_at "
+            "FROM investment_plan WHERE user_id=? AND id=? LIMIT 1",
+            (user_id, plan_id),
+        ).fetchone()
+    return _plan_dict(row) if row else None
 
 
 def set_investment_plan(code: str, frequency: str = "weekly",
-                        normal_amount: float = 0.0, boost_ratio: float = 1.5,
+                        amount: float = 0.0, boost_ratio: float = 1.5,
                         weekday: str | None = None, status: str = "active",
                         start_date: str | None = None,
                         user_id: int | None = None) -> None:
@@ -505,100 +526,46 @@ def set_investment_plan(code: str, frequency: str = "weekly",
     避免每次改金额都把纪律统计的起点悄悄推后。"""
     from monitor.instrument_service import instrument_id_for_code
     instrument_id = instrument_id_for_code(code)
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    if status not in {"active", "paused", "ended"}:
+        raise ValueError("无效的计划状态")
     start_date = start_date or (
         (get_investment_plan(code, user_id) or {}).get("start_date") or _today())
+    now = _now()
+    execute_rule = json.dumps({
+        "frequency": frequency, "weekday": weekday, "start_date": start_date,
+    }, ensure_ascii=False)
+    boost_rule = json.dumps({
+        "enabled": float(boost_ratio) > 1,
+        "max_multiplier": float(boost_ratio),
+    }, ensure_ascii=False)
     with get_conn() as conn:
-        if user_id is not None:
-            conn.execute(
-                "INSERT INTO investment_plan"
-                "(code,frequency,normal_amount,boost_ratio,weekday,status,start_date,user_id,instrument_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?)"
-                " ON CONFLICT(user_id,code) DO UPDATE SET frequency=excluded.frequency,"
-                " normal_amount=excluded.normal_amount, boost_ratio=excluded.boost_ratio,"
-                " weekday=excluded.weekday, status=excluded.status,"
-                " start_date=excluded.start_date,instrument_id=excluded.instrument_id",
-                (code, frequency, normal_amount, boost_ratio, weekday, status,
-                 start_date, user_id, instrument_id))
-            return
         conn.execute(
             "INSERT INTO investment_plan"
-            "(code,frequency,normal_amount,boost_ratio,weekday,status,start_date,instrument_id)"
-            " VALUES(?,?,?,?,?,?,?,?)"
-            " ON CONFLICT(code) DO UPDATE SET frequency=excluded.frequency,"
-            " normal_amount=excluded.normal_amount, boost_ratio=excluded.boost_ratio,"
-            " weekday=excluded.weekday, status=excluded.status,"
-            " start_date=excluded.start_date,instrument_id=excluded.instrument_id",
-            (code, frequency, normal_amount, boost_ratio, weekday, status,
-             start_date, instrument_id))
+            "(user_id,instrument_id,code,amount,frequency,execute_rule,boost_rule,"
+            "status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)"
+            " ON CONFLICT(user_id,instrument_id) DO UPDATE SET code=excluded.code,"
+            " amount=excluded.amount,frequency=excluded.frequency,"
+            " execute_rule=excluded.execute_rule,boost_rule=excluded.boost_rule,"
+            " status=excluded.status,updated_at=excluded.updated_at",
+            (user_id, instrument_id, code, amount, frequency, execute_rule,
+             boost_rule, status, now, now))
 
 
-def delete_investment_plan(code: str, user_id: int | None = None) -> bool:
-    """只删除计划配置；执行实例、交易和持仓属于历史事实，必须保留。"""
+def set_investment_plan_status_by_id(user_id: int, plan_id: int,
+                                     status: str) -> dict | None:
+    if status not in {"active", "paused", "ended"}:
+        raise ValueError("无效的计划状态")
     with get_conn() as conn:
         cursor = conn.execute(
-            "DELETE FROM investment_plan WHERE code=?" +
-            (" AND user_id=?" if user_id is not None else ""),
-            (code, user_id) if user_id is not None else (code,))
-        return cursor.rowcount > 0
-
-
-# ─────────────────────────── dca_checkin ────────────────────────────
-
-def insert_checkin(user_id: int, date: str, code: str,
-                   status: str = "DONE", note: str = "") -> int:
-    with get_conn() as conn:
-        cur = conn.execute(
-            "INSERT INTO dca_checkin(date,code,status,note,user_id) VALUES(?,?,?,?,?)",
-            (date, code, status, note, user_id))
-        return cur.lastrowid
-
-
-def get_checkins(user_id: int, code: str | None = None,
-                 since: str | None = None) -> list[dict]:
-    q = "SELECT * FROM dca_checkin"
-    conds, params = ["user_id=?"], [user_id]
-    if code:
-        conds.append("code=?")
-        params.append(code)
-    if since:
-        conds.append("date>=?")
-        params.append(since)
-    if conds:
-        q += " WHERE " + " AND ".join(conds)
-    q += " ORDER BY date"
-    with get_conn() as conn:
-        rows = conn.execute(q, params).fetchall()
-    return [dict(r) for r in rows]
+            "UPDATE investment_plan SET status=?,updated_at=? WHERE user_id=? AND id=?",
+            (status, _now(), user_id, plan_id),
+        )
+    return get_investment_plan_by_id(plan_id, user_id) if cursor.rowcount else None
 
 
 # ─────────────────── 价格历史 / 多周期指标 / 溢价历史 ────────────────
-
-def record_price(date: str, code: str, price, pct_from_high) -> None:
-    with get_conn() as conn:
-        conn.execute(
-            "INSERT INTO etf_price_history(ts,date,code,price,pct_from_high)"
-            " VALUES(?,?,?,?,?)", (_now(), date, code, price, pct_from_high))
-
-
-def get_price_on_or_before(code: str, date: str) -> float | None:
-    """取 date 当天或之前最近的场内价。
-
-    扫描行情可能存在于 etf_price_history 或 daily_position_report；两者统一按日期
-    选最新值。同日优先 daily_position_report，避免价格历史缺行时错误回退到成本价。
-    """
-    with get_conn() as conn:
-        row = conn.execute(
-            "SELECT price FROM ("
-            " SELECT date,id,price,0 AS source_priority FROM etf_price_history"
-            " WHERE code=? AND date<=? AND price IS NOT NULL"
-            " UNION ALL"
-            " SELECT date,id,current_price AS price,1 AS source_priority"
-            " FROM daily_position_report"
-            " WHERE code=? AND date<=? AND current_price IS NOT NULL"
-            ") ORDER BY date DESC,source_priority DESC,id DESC LIMIT 1",
-            (code, date, code, date)).fetchone()
-    return row["price"] if row else None
-
 
 def upsert_range_metric(date: str, code: str, range_type: str, high, high_date,
                         low, low_date, current, pct_from_high, pct_above_low,
@@ -871,20 +838,30 @@ def ack_signal(signal_id: int, handled: bool = False) -> None:
 
 # ─────────────────────────── notification_log ────────────────────────
 
-def get_last_send_time(code: str, signal_type: str) -> str | None:
+def get_last_send_time(code: str, signal_type: str,
+                       user_id: int | None = None) -> str | None:
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
     with get_conn() as conn:
         row = conn.execute(
-            "SELECT last_send_time FROM notification_log WHERE code=? AND signal_type=?",
-            (code, signal_type)).fetchone()
+            "SELECT last_send_time FROM notification_log "
+            "WHERE user_id=? AND code=? AND signal_type=?",
+            (user_id, code, signal_type)).fetchone()
     return row["last_send_time"] if row else None
 
 
-def touch_notification_log(code: str, signal_type: str) -> None:
+def touch_notification_log(code: str, signal_type: str,
+                           user_id: int | None = None) -> None:
+    from monitor.instrument_service import instrument_id_for_code
+    from monitor.user_scope import scoped_user_id
+    user_id = scoped_user_id(user_id)
+    instrument_id = instrument_id_for_code(code) if code.isdigit() else None
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO notification_log(code,signal_type,last_send_time) VALUES(?,?,?)"
-            " ON CONFLICT(code,signal_type) DO UPDATE SET last_send_time=excluded.last_send_time",
-            (code, signal_type, _now()))
+            "INSERT INTO notification_log(user_id,instrument_id,code,signal_type,last_send_time) "
+            "VALUES(?,?,?,?,?) ON CONFLICT(user_id,code,signal_type) DO UPDATE SET "
+            "instrument_id=excluded.instrument_id,last_send_time=excluded.last_send_time",
+            (user_id, instrument_id, code, signal_type, _now()))
 
 
 # ─────────────────────────── system_config ───────────────────────────

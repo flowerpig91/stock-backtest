@@ -11,7 +11,7 @@ from web import deps
 
 def _user(user_id: int) -> UserOrm:
     return UserOrm(
-        id=user_id, username=f"user{user_id}", password_hash="x",
+        id=user_id, email=f"user{user_id}@example.com",
         display_name="", role="user", status="active",
         created_at="2026-08-09 00:00:00",
     )

@@ -70,8 +70,7 @@ const barOption = computed(() => {
 
 const dlg = ref(false)
 const form = reactive({
-  code: '', category: '', target_weight: 0, max_weight: null as number | null,
-  min_weight: null as number | null,
+  code: '', category: '', target_weight: 0,
 })
 
 function openEdit(row?: any) {
@@ -80,8 +79,6 @@ function openEdit(row?: any) {
     category: row?.category ?? '',
     // 后端用 0~1 的小数，界面用百分数——只在这一层换算，避免两套单位混着传
     target_weight: row ? row.target_weight * 100 : 0,
-    max_weight: row?.max_weight != null ? row.max_weight * 100 : null,
-    min_weight: row?.min_weight != null ? row.min_weight * 100 : null,
   })
   dlg.value = true
 }
@@ -103,7 +100,7 @@ function finalTargetDeviation(row: any) {
 async function submitCashTarget() {
   cashSubmitting.value = true
   try {
-    await api.setCashAllocation({ target_weight: cashTargetPercent.value / 100 })
+    await saveWholePortfolio(undefined, cashTargetPercent.value / 100)
     ElMessage.success('现金目标仓位已保存')
     cashDlg.value = false
     await load()
@@ -119,12 +116,8 @@ async function submit() {
   }
   submitting.value = true
   try {
-    await api.setAllocation({
-      code: form.code,
-      category: form.category,
-      target_weight: form.target_weight / 100,
-      max_weight: form.max_weight != null ? form.max_weight / 100 : null,
-      min_weight: form.min_weight != null ? form.min_weight / 100 : null,
+    await saveWholePortfolio({
+      code: form.code, target_weight: form.target_weight / 100,
     })
     ElMessage.success('已保存')
     dlg.value = false
@@ -132,6 +125,36 @@ async function submit() {
   } finally {
     submitting.value = false
   }
+}
+
+async function saveWholePortfolio(
+  changed?: { code: string; target_weight: number },
+  cashOverride?: number,
+) {
+  const targets = [...(data.value?.targets ?? [])].map((row: any) => ({ ...row }))
+  if (changed) {
+    const index = targets.findIndex((row: any) => row.code === changed.code)
+    if (index >= 0) targets[index] = { ...targets[index], ...changed }
+    else targets.push(changed)
+  }
+  const internalTotal = targets.reduce(
+    (sum: number, row: any) => sum + Number(row.target_weight || 0), 0)
+  if (Math.abs(internalTotal - 1) > 0.000001) {
+    throw new Error(`ETF 权益内部目标必须合计 100%，当前为 ${(internalTotal * 100).toFixed(1)}%`)
+  }
+  const cashWeight = cashOverride
+    ?? Number(data.value?.allocation_summary?.cash_target_weight || 0)
+  const equityWeight = 1 - cashWeight
+  const allocations = targets.map((row: any) => ({
+    asset_type: 'etf', asset_key: row.code,
+    target_weight: Number(row.target_weight || 0) * equityWeight,
+    min_weight: null, max_weight: null,
+  }))
+  allocations.push({
+    asset_type: 'cash', asset_key: 'cash', target_weight: cashWeight,
+    min_weight: null, max_weight: null,
+  })
+  await api.replacePortfolioAllocations(allocations)
 }
 
 const STRUCTURE_LABEL: Record<string, string> = {
@@ -162,10 +185,11 @@ onMounted(load)
     <el-alert class="mb16" type="info" :closable="false" show-icon
               title="先有目标，才谈得上偏离">
       <div class="disclaimer">
-        投资的核心不是判断某只 ETF 涨跌，而是"该维持多少仓位"。设定目标权重与上下限后，
+        投资的核心不是判断某只 ETF 涨跌，而是"该维持多少仓位"。设定目标权重后，
         系统每天同时计算当前已建仓结构和最终目标金额完成度。结构偏高只会降低补仓优先级；
         只有当前市值超过最终目标金额上限，才会暂停主动新增。
-        ETF 目标表示权益资产内部比例；现金目标单独管理整体仓位，两者不使用同一个分母。
+        ETF 与现金统一保存为一套长期组合；界面仍用“ETF 权益内部比例”帮助编辑，
+        提交时会转换为总资产比例并统一校验 100%。
       </div>
     </el-alert>
 
@@ -344,18 +368,9 @@ onMounted(load)
                            style="width: 100%" />
           <span class="muted">%</span>
         </el-form-item>
-        <el-form-item label="上限">
-          <el-input-number v-model="form.max_weight" :min="0" :max="100" :step="5"
-                           style="width: 100%" placeholder="留空则用策略默认band" />
-        </el-form-item>
-        <el-form-item label="下限">
-          <el-input-number v-model="form.min_weight" :min="0" :max="100" :step="5"
-                           style="width: 100%" placeholder="留空则不做下限判断" />
-        </el-form-item>
       </el-form>
       <div class="disclaimer">
         ETF 目标表示权益资产内部配置比例，不包含现金，所有 ETF 目标合计应为 100%。
-        上下限留空时，系统用策略参数里的通用偏离带（目标 ± N 个百分点）兜底。
       </div>
       <template #footer>
         <el-button @click="dlg = false">取消</el-button>

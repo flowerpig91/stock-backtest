@@ -65,47 +65,26 @@ class EmailAuthenticationTests(unittest.TestCase):
         }
         self.assertIn(("email",), unique_columns)
 
-    def test_account_delete_removes_private_rows_but_not_market_facts(self):
+    def test_account_delete_anonymizes_identity_and_preserves_facts(self):
         session = Mock()
-        session.get_bind.return_value = object()
-        inspector = Mock()
-        inspector.get_table_names.return_value = [
-            "users", "user_sessions", "trade_logs", "user_portfolios",
-            "portfolio_allocations", "notification_message",
-            "notification_delivery", "market_data_sync_job",
-            "market_daily_bar",
-        ]
-        columns = {
-            "users": ["id", "email"],
-            "user_sessions": ["id", "user_id"],
-            "trade_logs": ["id", "user_id"],
-            "user_portfolios": ["id", "user_id"],
-            "portfolio_allocations": ["id", "portfolio_id"],
-            "notification_message": ["id", "user_id"],
-            "notification_delivery": ["id", "notification_id"],
-            "market_data_sync_job": ["id", "requested_by_user_id"],
-            "market_daily_bar": ["id", "instrument_id"],
-        }
-        inspector.get_columns.side_effect = lambda table: [
-            {"name": name} for name in columns[table]
-        ]
+        user = Mock(status="active")
+        session.get.return_value = user
 
         @contextmanager
         def scope():
             yield session
 
-        with patch.object(auth, "session_scope", scope), patch.object(
-                auth, "inspect", return_value=inspector):
+        with patch.object(auth, "session_scope", scope):
             auth.delete_account(42)
 
         sql = "\n".join(str(call.args[0]) for call in session.execute.call_args_list)
-        self.assertIn("DELETE FROM `trade_logs`", sql)
-        self.assertIn("DELETE FROM `user_sessions`", sql)
-        self.assertIn("DELETE FROM portfolio_allocations", sql)
-        self.assertIn("DELETE FROM notification_delivery", sql)
+        self.assertIn("UPDATE user_sessions", sql)
+        self.assertIn("UPDATE user_devices", sql)
         self.assertIn("UPDATE market_data_sync_job", sql)
-        self.assertIn("DELETE FROM users", sql)
-        self.assertNotIn("DELETE FROM market_daily_bar", sql)
+        self.assertNotIn("DELETE FROM", sql)
+        self.assertEqual(user.status, "deleted")
+        self.assertTrue(user.email.endswith("@invalid.local"))
+        self.assertIsNotNone(user.deleted_at)
 
 
 if __name__ == "__main__":

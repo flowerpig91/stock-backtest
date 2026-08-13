@@ -13,6 +13,70 @@ from monitor import database as db
 from monitor.database.models import PortfolioSnapshot
 
 
+def replay_realized_profit(trades, initial_shares: float = 0.0,
+                           initial_avg_cost: float = 0.0) -> tuple[float, bool]:
+    """按 position 使用的加权平均法重放交易，返回已实现盈亏与口径完整性。"""
+    shares = float(initial_shares)
+    avg_cost = float(initial_avg_cost)
+    realized = 0.0
+    complete = True
+    for trade in trades:
+        quantity = float(trade.shares)
+        if trade.action == "buy":
+            new_shares = shares + quantity
+            avg_cost = (
+                (shares * avg_cost + quantity * float(trade.price)) / new_shares
+                if new_shares > 0 else 0.0
+            )
+            shares = new_shares
+            continue
+        if quantity > shares + 1e-9:
+            # 缺少期初持仓事实时不伪造卖出成本。
+            complete = False
+            quantity = max(0.0, shares)
+        realized += (
+            (float(trade.price) - avg_cost) * quantity - float(trade.fee or 0)
+        )
+        shares -= quantity
+        if shares <= 1e-9:
+            shares, avg_cost = 0.0, 0.0
+    return round(realized, 2), complete
+
+
+def realized_profit(user_id: int) -> tuple[float, bool]:
+    """从用户交易事实计算已实现盈亏；持仓校准只作为其后的重放基线。"""
+    trades = db.get_trades(user_id)
+    grouped: dict[tuple[int | None, str], list] = {}
+    for trade in trades:
+        grouped.setdefault((trade.instrument_id, trade.code), []).append(trade)
+
+    # 零持仓仍保留在 position 投影中；将仅有校准后交易的标的也纳入。
+    for position in db.get_positions(user_id, nonzero=False):
+        grouped.setdefault((position.instrument_id, position.code), [])
+
+    total = 0.0
+    complete = True
+    for (instrument_id, _code), rows in grouped.items():
+        adjustment = (
+            db.get_latest_adjustment_by_instrument(user_id, int(instrument_id))
+            if instrument_id is not None else None
+        )
+        if adjustment:
+            eligible = [row for row in rows if row.date > adjustment.effective_date]
+            # 校准覆盖之前的持仓历史，早期已实现结果无法由当前基线验证。
+            complete = complete and not any(
+                row.action == "sell" and row.date <= adjustment.effective_date
+                for row in rows
+            )
+            value, valid = replay_realized_profit(
+                eligible, adjustment.shares, adjustment.avg_cost)
+        else:
+            value, valid = replay_realized_profit(rows)
+        total += value
+        complete = complete and valid
+    return round(total, 2), complete
+
+
 def calculate(user_id: int | dict[str, float],
               prices: dict[str, float] | None = None) -> dict:
     """
@@ -45,7 +109,7 @@ def calculate(user_id: int | dict[str, float],
         if price is None:
             missing.append(pos.code)
             price = pos.avg_cost  # 缺价时按成本估值，避免整体崩掉
-        mv = pos.market_value(price)
+        mv = pos.value_at(price)
         cost_val = pos.shares * pos.avg_cost
         stock_value += mv
         total_cost += cost_val
@@ -69,6 +133,8 @@ def calculate(user_id: int | dict[str, float],
             round(row["market_value"] / stock_value, 4) if stock_value > 0 else 0.0
         )
 
+    realized, profit_complete = realized_profit(user_id)
+    unrealized = round(total_pl, 2)
     return {
         "positions": rows,
         "stock_value": round(stock_value, 2),
@@ -82,6 +148,10 @@ def calculate(user_id: int | dict[str, float],
         "total_profit_loss": round(total_pl, 2),
         "total_profit_rate": round(total_pl / total_cost, 4) if total_cost > 0 else 0.0,
         "missing_prices": missing,
+        "unrealized_profit": unrealized,
+        "realized_profit": realized,
+        "total_profit": round(realized + unrealized, 2),
+        "profit_data_complete": profit_complete,
     }
 
 

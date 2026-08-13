@@ -1,7 +1,7 @@
 """
 定投计划配置 + 打卡。
 
-计划的 status（active/paused/disabled）是**用户手动的长期开关**，
+计划的 status（active/paused/ended）是**用户手动的生命周期**，
 和仪表盘上"本次建议暂停（溢价过高）"是两回事：后者是当天的临时提示，
 任何自动逻辑都不会替用户改动这个字段。
 """
@@ -11,7 +11,7 @@ from datetime import date as _date, timedelta
 
 
 from monitor import database as db
-from web.schemas import CheckinIn, PlanIn, PlanStatusIn
+from web.schemas import PlanIn, PlanStatusIn
 from monitor.services.errors import NotFoundError, ValidationError
 from monitor.database.orm_base import transactional
 from monitor import snapshot_service
@@ -50,12 +50,12 @@ def get_plan_overview(months: int, user_id: int) -> dict:
     plans = db.get_investment_plans(user_id=user_id)
     active = [row for row in plans if row.get("status") == "active"]
     paused = [row for row in plans if row.get("status") == "paused"]
-    disabled = [row for row in plans if row.get("status") == "disabled"]
+    ended = [row for row in plans if row.get("status") in {"ended", "disabled"}]
     weekly_amount = sum(
-        float(row.get("normal_amount") or 0) for row in active
+        float(row.get("amount") or 0) for row in active
         if row.get("frequency") == "weekly")
     monthly_amount = sum(
-        float(row.get("normal_amount") or 0) for row in active
+        float(row.get("amount") or 0) for row in active
         if row.get("frequency") == "monthly")
 
     accountable_statuses = {"completed", "missed", "skipped"}
@@ -106,7 +106,9 @@ def get_plan_overview(months: int, user_id: int) -> dict:
             "total": len(plans),
             "active": len(active),
             "paused": len(paused),
-            "disabled": len(disabled),
+            "ended": len(ended),
+            # 兼容旧版客户端一个发布周期；新客户端只读取 ended。
+            "disabled": len(ended),
         },
         "contribution": {
             "weekly_base_amount": round(weekly_amount, 2),
@@ -171,7 +173,7 @@ def list_plans(user_id: int) -> dict:
 
 @transactional
 def _set_plan_core(body: PlanIn, user_id: int) -> dict:
-    db.set_investment_plan(body.code, body.frequency, body.normal_amount,
+    db.set_investment_plan(body.code, body.frequency, body.amount,
                            body.boost_ratio, body.weekday, body.status,
                            body.start_date, user_id)
     from monitor.instrument_service import instrument_id_for_code
@@ -204,40 +206,47 @@ def set_plan(body: PlanIn, user_id: int) -> dict:
     return result
 
 
-@transactional
-def set_plan_status(
-    code: str,
-    body: PlanStatusIn,
-    user_id: int,
-) -> dict:
-    plan = db.get_investment_plan(code, user_id)
-    if plan is None:
+def create_plan(body: PlanIn, user_id: int) -> dict:
+    """只创建新计划；已有相同 ETF 计划时禁止由新增入口静默覆盖。"""
+    existing = db.get_investment_plan(body.code, user_id)
+    if existing is not None:
+        status = existing.get("status") or "active"
+        labels = {"active": "执行中", "paused": "已暂停", "ended": "已结束"}
+        raise ValidationError(
+            f"该 ETF 已有{labels.get(status, status)}计划，请前往原计划修改或恢复"
+        )
+    return set_plan(body, user_id)
+
+
+def update_plan(plan_id: int, body: PlanIn, user_id: int) -> dict:
+    """从详情页修改现有计划，不允许借此更换 ETF 标的。"""
+    existing = db.get_investment_plan_by_id(plan_id, user_id)
+    if existing is None:
         raise NotFoundError("投资计划不存在")
-    db.set_investment_plan(
-        code=code,
-        frequency=plan["frequency"],
-        normal_amount=plan["normal_amount"],
-        boost_ratio=plan["boost_ratio"],
-        weekday=plan["weekday"],
-        status=body.status,
-        start_date=plan["start_date"],
-        user_id=user_id,
-    )
-    snapshot_service.invalidate_dashboard(user_id)
-    return _with_plan_name(db.get_investment_plan(code, user_id))
+    if existing.get("code") != body.code:
+        raise ValidationError("不能修改投资计划的 ETF 标的")
+    return set_plan(body, user_id)
 
 
 @transactional
-def delete_plan(
-    code: str,
-    user_id: int,
-) -> dict:
-    if not db.delete_investment_plan(code, user_id):
+def set_plan_status_by_id(plan_id: int, body: PlanStatusIn,
+                          user_id: int) -> dict:
+    row = db.set_investment_plan_status_by_id(user_id, plan_id, body.status)
+    if row is None:
+        raise NotFoundError("投资计划不存在")
+    snapshot_service.invalidate_dashboard(user_id)
+    return _with_plan_name(row)
+
+
+@transactional
+def end_plan_by_id(plan_id: int, user_id: int) -> dict:
+    row = db.set_investment_plan_status_by_id(user_id, plan_id, "ended")
+    if row is None:
         raise NotFoundError("投资计划不存在")
     snapshot_service.invalidate_dashboard(user_id)
     return {
-        "removed": code,
-        "note": "计划配置已删除，执行记录、交易和持仓历史已保留",
+        "id": plan_id, "status": "ended",
+        "note": "计划已结束，计划身份、执行记录、交易和持仓历史已保留",
     }
 
 
@@ -302,53 +311,3 @@ def list_plan_executions(
         execution["rule_adjustment_amount"] = round(rule_amount - planned, 2)
         execution["funding_limit_amount"] = round(suggested - rule_amount, 2)
     return executions
-
-
-def list_checkins(user_id: int, code: str | None = None,
-                  since: str | None = None) -> list[dict]:
-    return db.get_checkins(user_id, code=code, since=since)
-
-
-@transactional
-def create_checkin(user_id: int, body: CheckinIn) -> dict:
-    """打卡。三态区分"已完成/按建议主动跳过/未标记"，
-    避免把"忘了记录"直接判成"没执行"影响纪律评分。"""
-    from monitor.discipline import is_plan_due_on
-
-    today = _date.today()
-    date_text = body.date or today.strftime("%Y-%m-%d")
-    if date_text != today.strftime("%Y-%m-%d"):
-        raise ValidationError("只能在当天的定投执行日打卡")
-
-    plan = db.get_investment_plan(body.code, user_id)
-    if not plan:
-        raise NotFoundError("该标的没有定投计划")
-    if not is_plan_due_on(plan, today):
-        raise ValidationError("今天不是该标的的定投执行日，不能打卡")
-
-    cid = db.insert_checkin(user_id, date_text, body.code, body.status, body.note)
-    from monitor.notification import message_service
-    from monitor.instrument_service import instrument_id_for_code
-    info = db.get_etf_info(body.code)
-    name = info.name if info else body.code
-    status_label = "执行成功" if body.status == "DONE" else "已按建议跳过"
-    summary = (f"{date_text} 的定投计划已记录为{status_label}。"
-               + (f" 备注：{body.note}" if body.note else ""))
-    rendered = message_service.render_template("plan_checkin", {
-        "instrument_name": name, "status_label": status_label,
-        "summary": summary, "content": summary,
-    })
-    message_service.create_message(
-        user_id=user_id, category="plan_reminder", scene="plan_execution",
-        message_type="plan_checkin", severity="info",
-        title=rendered["title"], summary=rendered["summary"],
-        content=rendered["content"], payload={
-            "symbol": body.code, "name": name, "date": date_text,
-            "status": body.status, "note": body.note,
-        }, instrument_id=instrument_id_for_code(body.code, create=False),
-        group_key=f"plan_execution:{date_text}", source_type="dca_checkin",
-        source_id=str(cid), idempotency_key=f"dca_checkin:{user_id}:{cid}",
-        template_code=rendered["template_code"],
-        template_version=rendered["template_version"],
-    )
-    return {"id": cid, "date": date_text, "code": body.code, "status": body.status}

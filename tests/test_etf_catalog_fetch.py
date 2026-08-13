@@ -46,9 +46,8 @@ class EtfCatalogFetchTests(unittest.TestCase):
         self.assertEqual(result.provider, "baostock")
         fallback.fetch_etf.assert_not_called()
 
-    @patch("monitor.architecture_service.sync_catalog_from_legacy")
     @patch("monitor.architecture_service._get_local_etf")
-    def test_local_catalog_hit_never_calls_external_provider(self, local, _sync):
+    def test_local_catalog_hit_never_calls_external_provider(self, local):
         local.return_value = {"code": "510300", "name": "沪深300ETF"}
         with patch(
             "monitor.market_data.catalog_provider.create_etf_catalog_fetch_gateway"
@@ -58,10 +57,9 @@ class EtfCatalogFetchTests(unittest.TestCase):
         factory.assert_not_called()
 
     @patch("monitor.architecture_service._persist_public_etf")
-    @patch("monitor.architecture_service.sync_catalog_from_legacy")
     @patch("monitor.architecture_service._get_local_etf")
     def test_catalog_miss_fetches_persists_then_reads_local(
-        self, local, _sync, persist,
+        self, local, persist,
     ):
         local.side_effect = [None, {"code": "513500", "name": "标普500ETF"}]
         metadata = EtfMetadata(

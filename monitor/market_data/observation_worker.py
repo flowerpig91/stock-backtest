@@ -22,12 +22,19 @@ logger = logging.getLogger(__name__)
 
 
 def active_codes() -> list[str]:
-    return list(dict.fromkeys(
-        db.watchlist_codes()
-        + [row["code"] for row in db.get_investment_plans()
-           if row.get("status") == "active"]
-        + db.all_position_codes()
-    ))
+    """系统级公共采集范围，不读取任何单个用户的私有 repository。"""
+    from sqlalchemy import text
+
+    with session_scope() as session:
+        rows = session.execute(text(
+            "SELECT DISTINCT i.symbol FROM instrument i JOIN ("
+            "SELECT instrument_id FROM user_watchlist WHERE status='active' "
+            "UNION SELECT instrument_id FROM investment_plan WHERE status='active' "
+            "UNION SELECT instrument_id FROM `position` WHERE shares>0"
+            ") active ON active.instrument_id=i.instrument_id "
+            "WHERE i.status='active' ORDER BY i.symbol"
+        )).scalars().all()
+    return [str(code) for code in rows if code]
 
 
 def prepare_market_data_for_scan(codes: list[str] | None = None,
@@ -283,11 +290,10 @@ def refresh_realtime_quotes(codes: list[str]) -> dict:
 
 def _instrument_for_code(code: str):
     info = db.get_etf_info(code)
-    watch = db.get_watch_item(code)
     market = normalize_market(
         info.market if info else "CN")
     return ensure_legacy_instrument(
-        code, market, name=info.name if info else (watch.get("name", "") if watch else ""),
+        code, market, name=info.name if info else code,
         currency=info.currency if info else None)
 
 

@@ -2,8 +2,8 @@
 仓位控制系统（重点）—— 目标资产配置偏离评估
 
 目标权重统一表示“权益资产内部配置比例”，分母是全部 ETF 市值，不包含现金。
-目标权重不再存在 portfolio.target_weight（那一列已废弃），改读独立的
-asset_allocation 表（code / category / target_weight / max_weight / min_weight），
+持久化目标来自 user_portfolios / portfolio_allocations，规则入口接收兼容适配后的
+code / category / target_weight / max_weight / min_weight 结构，
 这样"配多少仓"这个策略决定和"当前有多少仓"这个持仓事实分开维护，互不干扰。
 
 权益内部占比只描述“当前已投入部分的结构”；最终是否达到目标，使用：
@@ -32,8 +32,7 @@ def evaluate_allocation(asset: dict, targets: list[dict], name_by_code: dict,
     """
     Args:
         asset:            asset_calculator.calculate 的输出（含 total_asset 与 positions）
-        targets:          db.all_asset_allocation() 的输出
-                          （[{code, category, target_weight, max_weight, min_weight}, ...]）
+        targets:          用户组合目标适配后的权益内部权重
         name_by_code:     {code: 名称}
         opportunity_codes: 当前处于回撤机会/极端区的代码集合
 

@@ -4,11 +4,12 @@ import unittest
 from unittest.mock import patch
 
 from monitor.scheduler import _active_market_codes, _run_user_scan
+from monitor.market_data.observation_worker import active_codes
 from monitor.user_scope import current_user_id
 
 
 class SchedulerUserScopeTests(unittest.TestCase):
-    @patch("monitor.database.orm_base.session_scope")
+    @patch("monitor.market_data.observation_worker.session_scope")
     def test_system_active_codes_use_public_union_without_user_scope(self, scope):
         from contextlib import nullcontext
         from unittest.mock import Mock
@@ -21,7 +22,22 @@ class SchedulerUserScopeTests(unittest.TestCase):
         sql = str(session.execute.call_args.args[0])
         self.assertIn("user_watchlist", sql)
         self.assertIn("investment_plan", sql)
-        self.assertIn("portfolio", sql)
+        self.assertIn("position", sql)
+
+    @patch("monitor.market_data.observation_worker.session_scope")
+    def test_observation_collection_uses_same_system_union(self, scope):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        session = Mock()
+        session.execute.return_value.scalars.return_value.all.return_value = [
+            "510300", "513100"]
+        scope.return_value = nullcontext(session)
+
+        self.assertEqual(active_codes(), ["510300", "513100"])
+        sql = str(session.execute.call_args.args[0])
+        self.assertIn("user_watchlist", sql)
+        self.assertIn("investment_plan", sql)
+        self.assertIn("position", sql)
 
     @patch("monitor.summary.build_summary")
     @patch("monitor.scan.run_scan")

@@ -40,7 +40,7 @@ class TradePlanLinkIn(BaseModel):
 
 
 class PositionSyncIn(BaseModel):
-    """快速同步持仓（模式B）。写 position_sync_logs，作为持仓重算的新起点。"""
+    """快速同步持仓。写不可变 position_adjustment 校准事实。"""
     shares: float = Field(ge=0)
     avg_cost: float = Field(ge=0)
     date: str | None = None
@@ -71,15 +71,9 @@ class CashAllocationIn(BaseModel):
 
 class CashPlanIn(BaseModel):
     min_cash: float = Field(ge=0)
-    monthly_invest_amount: float = Field(ge=0)
-    emergency_months: float = Field(ge=0)
+    emergency_months: float | None = Field(default=None, ge=0)
     monthly_invest_capacity: float | None = Field(default=None, ge=0)
-
-
-class InvestmentCapacityIn(BaseModel):
-    """用户确认的每月新增投资能力；计划压力由服务端统一计算。"""
-    monthly_amount: float = Field(gt=0)
-    source: Literal["salary", "side_income", "other"] | None = None
+    investment_capacity_source: Literal["salary", "side_income", "other"] | None = None
 
 
 class InvestmentBudgetIn(BaseModel):
@@ -94,23 +88,15 @@ class PlanIn(BaseModel):
     """定投计划。status 是用户手动的长期开关，与"今日建议暂停"这类临时文案无关。"""
     code: str
     frequency: Literal["weekly", "monthly"] = "weekly"
-    normal_amount: float = Field(default=0.0, ge=0)
+    amount: float = Field(default=0.0, ge=0)
     boost_ratio: float = Field(default=1.5, ge=1)
     weekday: str | None = None
-    status: Literal["active", "paused", "disabled"] = "active"
+    status: Literal["active", "paused", "ended"] = "active"
     start_date: str | None = None
 
 
 class PlanStatusIn(BaseModel):
-    status: Literal["active", "paused"]
-
-
-class CheckinIn(BaseModel):
-    """定投打卡（模式B 用户弥补纪律统计精度）。"""
-    code: str
-    date: str | None = None
-    status: Literal["DONE", "SKIP", "UNKNOWN"] = "DONE"
-    note: str = ""
+    status: Literal["active", "paused", "ended"]
 
 
 class MarketDataBackfillIn(BaseModel):

@@ -691,3 +691,70 @@ iOS 已使用 `/portfolio` 和 instrument_id，但仍存在：
 - notification_message 是用户消息唯一展示来源。
 - PC 与 iOS 均使用新模型。
 - 旧表、旧接口和兼容分支有明确下线记录。
+
+## 13. 2026-08-10 执行记录
+
+本轮已完成 expand migration 与三端对接，尚未执行不可逆的 contract migration。
+
+- 已建立数据库备份 schema `stock_backup_domain_20260810_1800`。
+- 已将计划、执行、交易、持仓、资产目标、现金规划与通知去重键迁移至最终模型。
+- `portfolio` 仅作兼容期只读备份，运行时持仓已切换到 `position`。
+- `asset_allocation` 仅作兼容期迁移来源，资产目标唯一事实源已切换为 `user_portfolios` + `portfolio_allocations`。
+- 计划最终生命周期为 `active / paused / ended`；`disabled` 仅保留一个客户端发布周期的读取兼容。
+- PC 已改用组合分配与 plan id API；iOS 已改用同一套计划身份和生命周期。
+- 账号仅支持邮箱注册/登录，删除账号采用软删除和匿名化，不增加 Apple 登录字段。
+- 后端单元测试 204 项通过（2 项跳过）；PC 生产构建通过。
+- iOS 源码对接已完成；当前主机只安装 Command Line Tools，需在完整 Xcode 环境执行最终 build/test。
+
+2026-08-10 已执行第一批 contract migration：
+
+- 删除 `asset_allocation` 4 行，运行时唯一事实源为 `user_portfolios` + `portfolio_allocations`。
+- 删除 `portfolio` 5 行，运行时持仓投影为 `position`。
+- 删除前两表已备份至 `stock_backup_contract_20260810_1840`，恢复所需行数分别为 4 和 5。
+- ORM metadata 和旧配置 repository 已移除，重新执行数据库初始化不会重建这两张表。
+
+第一批结束时，`etf_price_history` 与 `position_sync_logs` 仍有运行时依赖，故留待后续事实迁移。
+
+2026-08-11 已执行第二批 contract migration：
+
+- `etf_info` 的 9 条名称、市场、类型、跟踪指数、币种、QDII 标记和 `instrument_id` 已与 `etf_catalog + instrument` 完整对账。
+- 项目不新建 `instrument_etf`；现有 `etf_catalog` 就是 `instrument` 的 ETF 专属扩展表，避免再造一个重复事实源。
+- 运行时 ETF 读取、新增/更新和关注关联均已切换到 `etf_catalog + instrument`。
+- `etf_info` 已从 ORM metadata 移除并从主库删除；9 条原始记录备份于 `stock_backup_contract_20260811_etf.etf_info`。
+- 数据库中不存在 `etf_config`、`portfolio_config` 或 `allocation_config`，无额外旧配置表需删除。
+- 重新初始化后旧表未重建，ETF 目录仍可读取 9 条；后端 204 项测试通过（2 项跳过）。
+
+2026-08-11 已执行第三批 contract migration：
+
+- `etf_price_history` 原始 126 条记录中存在同 ETF/同日多版本；按原读取语义取每日最大 ID，得到 54 条日级最终价格。
+- 54 条价格已迁入 `market_daily_bar`，使用 `adjustment=legacy_snapshot`、`quality_status=derived` 和 `provider=legacy_etf_price_history` 明确标记；不冒充正式复权 OHLC。
+- 历史价格迁移数量 54/54，收盘价差异为 0；查询已改为优先正式 daily bar/当日报告，然后才使用派生快照。
+- 新增 `position_adjustment` 作为不可变持仓校准事实，不伪造买卖、不产生现金流。
+- `position_sync_logs` 5 条已保留原 ID、生效日期、份额、平均成本、来源与备注迁入 `position_adjustment`；新模型重放后全部持仓差异为 0。
+- 两张旧表已从 ORM 和运行时 repository 移除并从主库删除；备份位于 `stock_backup_contract_20260811_facts`。
+- 重新初始化不会重建旧表；主库保留 54 条派生价格快照和 5 条持仓校准事实。
+- 后端 204 项测试通过（2 项跳过）。
+
+2026-08-11 已执行第四批 contract migration：
+
+- `dca_checkin` 与 `plan_execution` 重复表达计划执行状态，PC 仅剩未使用的 API 封装，iOS 无调用，故确认废弃。
+- 5 条旧打卡已迁入 `plan_execution`：2 条 `DONE` 映射为 `completed`，2 条 `SKIP` 映射为 `skipped`，1 条 `UNKNOWN` 映射为 `not_started`。
+- 迁移实例使用 `action=legacy_checkin`、`lifecycle_status=finished`、`actual_amount=0`；不生成交易、不伪造金额或现金流。
+- `execution_note` 保留原打卡 ID 与备注；自动执行对账不会覆盖这些冻结的历史状态。
+- `/dca-checkin` 读写 API、PC API 封装、Pydantic schema、Service、Repository 和 ORM metadata 已移除。
+- `dca_checkin` 已从主库删除；5 条原始记录备份于 `stock_backup_contract_20260811_checkin.dca_checkin`。
+- 重新初始化不会重建旧表；历史 `completed` 经状态刷新后仍保持 `completed`。
+- 后端 204 项测试通过（2 项跳过）。
+
+2026-08-11 已执行第五批最终收敛（测试数据无需保留）：
+
+- 删除第三、四批为兼容旧测试数据生成的 54 条 `legacy_snapshot` 行情、5 条旧持仓校准和 5 条旧打卡执行；同时删除对应回退、冻结和迁移桥接代码。
+- 删除 `monitor/database/user_migration.py`，运行时初始化不再承担旧模型升级；后续结构变化应使用显式、可审计的数据库 migration。
+- `investment_plan` 存储收敛为 `id/user_id/instrument_id/amount/frequency/execute_rule/boost_rule/status/timestamps`，删除 `normal_amount/boost_ratio/weekday/start_date` 物理列；规则细节仅存于规则 JSON。
+- 计划状态与结束操作只允许使用 `plan_id`，删除按证券 code 修改或结束计划的 API 与 Service/Repository 兼容入口。
+- `portfolio_allocations` 将 `target_type/target_key` 正式改名为 `asset_type/asset_key`；PC 与 iOS 同步使用最终字段。
+- `cash_plan` 删除 `monthly_invest_amount`，仅保留现金安全参数；每月投资能力统一使用 `monthly_invest_capacity`。
+- PC 资产配置切换到组合分析及原子化组合分配接口，删除旧 `/asset-allocation` 写接口和单条 allocation 更新接口。
+- 账号模型正式改为邮箱验证码唯一登录：删除用户名/密码 API、`users.username` 与 `users.password_hash`；`email` 改为非空唯一字段。无邮箱测试账号补为 `@invalid.local` 占位邮箱。
+- 数据库复核确认 `asset_allocation`、`portfolio`、`etf_info`、`etf_config`、`etf_price_history`、`position_sync_logs`、`dca_checkin`、`portfolio_config`、`allocation_config` 均不存在。
+- 最终验证：后端 203 项测试通过（2 项跳过），PC 生产构建通过。iOS 模型和调用源码已对接；仍需在安装完整 Xcode 的环境执行工程编译。

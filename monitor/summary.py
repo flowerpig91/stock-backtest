@@ -131,7 +131,7 @@ def _position_discipline(items: list[dict], alloc: list[dict]) -> list[str]:
             out.append(f"• {d['emoji']} {it['name']}({it['code']}) {d['label']}"
                        f"（RSI {d['rsi']}）— {d['action']}")
     if not out:
-        out.append("• 未设目标权重、且无追高/恐慌信号。（用 database.set_asset_allocation 设目标仓位）")
+        out.append("• 未设目标权重、且无追高/恐慌信号。（请在用户投资组合中设置目标配置）")
     return out
 
 

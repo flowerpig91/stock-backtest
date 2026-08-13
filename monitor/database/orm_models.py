@@ -15,21 +15,6 @@ def s(length=64, **kwargs):
     return mapped_column(String(length), **kwargs)
 
 
-class EtfInfoOrm(Base):
-    __tablename__ = "etf_info"
-    __table_args__ = (
-        UniqueConstraint("instrument_id", name="uq_etf_info_instrument"),
-    )
-    code: Mapped[str] = s(32, primary_key=True)
-    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    name: Mapped[str | None] = s(128, nullable=True)
-    market: Mapped[str | None] = s(32, nullable=True)
-    type: Mapped[str | None] = s(64, nullable=True)
-    index_name: Mapped[str | None] = s(128, nullable=True)
-    currency: Mapped[str | None] = s(16, nullable=True)
-    is_qdii: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"))
-
-
 class BenchmarkCatalogOrm(Base):
     __tablename__ = "benchmark_catalog"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -243,14 +228,16 @@ class UserPortfolioOrm(Base):
 class PortfolioAllocationV2Orm(Base):
     __tablename__ = "portfolio_allocations"
     __table_args__ = (
-        UniqueConstraint("portfolio_id", "target_type", "target_key",
+        UniqueConstraint("portfolio_id", "asset_type", "asset_key",
                          name="uq_portfolio_allocation_target"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     portfolio_id: Mapped[int] = mapped_column(Integer)
-    target_type: Mapped[str] = s(16)
-    target_key: Mapped[str] = s(64)
+    asset_type: Mapped[str] = s(16)
+    asset_key: Mapped[str] = s(64)
     target_weight: Mapped[float] = mapped_column(Double)
+    min_weight: Mapped[float | None] = mapped_column(Double, nullable=True)
+    max_weight: Mapped[float | None] = mapped_column(Double, nullable=True)
     status: Mapped[str] = s(16, default="active")
     created_at: Mapped[str] = s(32)
     updated_at: Mapped[str | None] = s(32, nullable=True)
@@ -321,10 +308,11 @@ class TradeLogOrm(Base):
     __table_args__ = (
         Index("idx_trade_code_date", "code", "date"),
         Index("idx_trade_user_instrument_date", "user_id", "instrument_id", "date"),
+        Index("idx_trade_user_execution", "user_id", "plan_execution_id"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(Integer)
-    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    instrument_id: Mapped[int] = mapped_column(Integer, nullable=False)
     date: Mapped[str] = s(10)
     code: Mapped[str] = s(32)
     action: Mapped[str] = s(16)
@@ -340,34 +328,39 @@ class TradeLogOrm(Base):
     source_reference: Mapped[str | None] = s(128, nullable=True)
 
 
-class PositionSyncLogOrm(Base):
-    __tablename__ = "position_sync_logs"
+class PositionAdjustmentOrm(Base):
+    """Immutable position calibration fact; does not imply a trade or cash flow."""
+    __tablename__ = "position_adjustment"
     __table_args__ = (
-        Index("idx_sync_code_date", "code", "date"),
-        Index("idx_sync_user_instrument_date", "user_id", "instrument_id", "date"),
+        Index("idx_adjustment_user_instrument_date",
+              "user_id", "instrument_id", "effective_date"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(Integer)
-    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    date: Mapped[str] = s(10)
+    instrument_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_date: Mapped[str] = s(10)
     code: Mapped[str] = s(32)
     shares: Mapped[float] = mapped_column(Double)
     avg_cost: Mapped[float] = mapped_column(Double)
     source: Mapped[str] = s(32, default="manual_sync")
+    source_reference: Mapped[str | None] = s(128, nullable=True, unique=True)
     note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[str] = s(32)
 
 
 class PortfolioOrm(Base):
-    __tablename__ = "portfolio"
+    __tablename__ = "position"
     __table_args__ = (
         UniqueConstraint("user_id", "instrument_id",
-                         name="uq_portfolio_user_instrument"),
+                         name="uq_position_user_instrument"),
     )
-    code: Mapped[str] = s(32, primary_key=True)
-    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    instrument_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    code: Mapped[str] = s(32)
     shares: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     avg_cost: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
+    market_value: Mapped[float | None] = mapped_column(Double, nullable=True)
     cost_method: Mapped[str] = s(32, default="weighted")
     updated_at: Mapped[str | None] = s(32, nullable=True)
     position_source: Mapped[str] = s(32, default="trade_replay")
@@ -405,20 +398,12 @@ class PortfolioSnapshotOrm(Base):
     max_drawdown: Mapped[float | None] = mapped_column(Double, nullable=True)
 
 
-class AssetAllocationOrm(Base):
-    __tablename__ = "asset_allocation"
-    code: Mapped[str] = s(32, primary_key=True)
-    category: Mapped[str | None] = s(64, nullable=True)
-    target_weight: Mapped[float] = mapped_column(Double)
-    max_weight: Mapped[float | None] = mapped_column(Double, nullable=True)
-    min_weight: Mapped[float | None] = mapped_column(Double, nullable=True)
-
-
 class CashPlanOrm(Base):
     __tablename__ = "cash_plan"
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    __table_args__ = (UniqueConstraint("user_id", name="uq_cash_plan_user"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
     min_cash: Mapped[float | None] = mapped_column(Double, nullable=True)
-    monthly_invest_amount: Mapped[float | None] = mapped_column(Double, nullable=True)
     emergency_months: Mapped[float | None] = mapped_column(Double, nullable=True)
     monthly_invest_capacity: Mapped[float | None] = mapped_column(Double, nullable=True)
     investment_capacity_source: Mapped[str | None] = s(32, nullable=True)
@@ -441,15 +426,18 @@ class InvestmentPlanOrm(Base):
         UniqueConstraint("user_id", "instrument_id",
                          name="uq_plan_user_instrument"),
     )
-    code: Mapped[str] = s(32, primary_key=True)
-    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    instrument_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    # 兼容旧客户端的展示快照；关联和唯一性只使用 instrument_id/id。
+    code: Mapped[str] = s(32)
+    amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
     frequency: Mapped[str] = s(16, default="weekly")
-    normal_amount: Mapped[float] = mapped_column(Double, default=0, server_default=text("0"))
-    boost_ratio: Mapped[float] = mapped_column(Double, default=1.5, server_default=text("1.5"))
-    weekday: Mapped[str | None] = s(16, nullable=True)
+    execute_rule: Mapped[str | None] = mapped_column(Text, nullable=True)
+    boost_rule: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[str] = s(16, default="active")
-    start_date: Mapped[str | None] = s(10, nullable=True)
+    created_at: Mapped[str] = s(32)
+    updated_at: Mapped[str | None] = s(32, nullable=True)
 
 
 class InvestmentBudgetOrm(Base):
@@ -471,10 +459,11 @@ class InvestmentBudgetOrm(Base):
 class PlanExecutionOrm(Base):
     __tablename__ = "plan_execution"
     __table_args__ = (
-        UniqueConstraint("user_id", "instrument_id", "scheduled_date",
-                         name="uq_execution_user_instrument_date"),
+        UniqueConstraint("plan_id", "scheduled_date",
+                         name="uq_execution_plan_date"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    plan_id: Mapped[int] = mapped_column(Integer, nullable=False)
     user_id: Mapped[int] = mapped_column(Integer)
     instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     code: Mapped[str] = s(32)
@@ -498,28 +487,6 @@ class PlanExecutionOrm(Base):
     execution_note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[str] = s(32)
     updated_at: Mapped[str | None] = s(32, nullable=True)
-
-
-class DcaCheckinOrm(Base):
-    __tablename__ = "dca_checkin"
-    __table_args__ = (Index("idx_checkin_code_date", "code", "date"),)
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    user_id: Mapped[int] = mapped_column(Integer)
-    date: Mapped[str] = s(10)
-    code: Mapped[str] = s(32)
-    status: Mapped[str] = s(16, default="UNKNOWN")
-    note: Mapped[str] = mapped_column(Text, default="")
-
-
-class EtfPriceHistoryOrm(Base):
-    __tablename__ = "etf_price_history"
-    __table_args__ = (Index("idx_price_code_date", "code", "date"),)
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    ts: Mapped[str] = s(32)
-    date: Mapped[str] = s(10)
-    code: Mapped[str] = s(32)
-    price: Mapped[float | None] = mapped_column(Double, nullable=True)
-    pct_from_high: Mapped[float | None] = mapped_column(Double, nullable=True)
 
 
 class RangeMetricOrm(Base):
@@ -595,6 +562,7 @@ class UserWatchlistOrm(Base):
     status: Mapped[str] = s(16, default="active")
     created_at: Mapped[str] = s(32)
     updated_at: Mapped[str] = s(32)
+    deleted_at: Mapped[str | None] = s(32, nullable=True)
 
 
 class MarketStateDailyOrm(Base):
@@ -641,8 +609,13 @@ class SignalHistoryOrm(Base):
 
 class NotificationLogOrm(Base):
     __tablename__ = "notification_log"
-    __table_args__ = (UniqueConstraint("code", "signal_type", name="uq_notification"),)
+    __table_args__ = (
+        UniqueConstraint("user_id", "code", "signal_type",
+                         name="uq_notification_user_code_signal"),
+    )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    instrument_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     code: Mapped[str] = s(32)
     signal_type: Mapped[str] = s(32)
     last_send_time: Mapped[str] = s(32)
@@ -737,18 +710,17 @@ class SystemConfigOrm(Base):
 class UserOrm(Base):
     __tablename__ = "users"
     __table_args__ = (
-        UniqueConstraint("username", name="uq_users_username"),
         UniqueConstraint("email", name="uq_users_email"),
     )
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    username: Mapped[str] = s(64)
-    email: Mapped[str | None] = s(254, nullable=True)
-    password_hash: Mapped[str] = s(255)
+    email: Mapped[str] = s(254)
     privacy_policy_version: Mapped[str | None] = s(32, nullable=True)
     privacy_accepted_at: Mapped[str | None] = s(32, nullable=True)
     display_name: Mapped[str] = s(128, default="")
+    avatar_url: Mapped[str | None] = s(1024, nullable=True)
     role: Mapped[str] = s(32, default="user")
     status: Mapped[str] = s(16, default="active")
+    deleted_at: Mapped[str | None] = s(32, nullable=True)
     created_at: Mapped[str] = s(32)
     updated_at: Mapped[str | None] = s(32, nullable=True)
 
@@ -797,16 +769,16 @@ class NotificationPreferenceOrm(Base):
 
 
 ORM_MODELS = [
-    EtfInfoOrm, BenchmarkCatalogOrm, EtfCatalogOrm,
+    BenchmarkCatalogOrm, EtfCatalogOrm,
     InstrumentOrm, InstrumentProviderSymbolOrm, MarketDailyBarOrm, FundNavFactOrm,
     MarketValuationFactOrm,
     MarketDataSyncJobOrm, MarketDataFetchBatchOrm, MarketDataQualityIssueOrm,
     UserPortfolioOrm,
     PortfolioAllocationV2Orm, EtfOpportunitySnapshotOrm, UserDecisionSnapshotOrm,
-    DashboardSnapshotOrm, TradeLogOrm, PositionSyncLogOrm, PortfolioOrm, AccountFundOrm,
-    PortfolioSnapshotOrm, AssetAllocationOrm, CashPlanOrm, StrategyConfigOrm,
-    InvestmentPlanOrm, InvestmentBudgetOrm, PlanExecutionOrm, DcaCheckinOrm,
-    EtfPriceHistoryOrm, RangeMetricOrm, PremiumHistoryOrm,
+    DashboardSnapshotOrm, TradeLogOrm, PositionAdjustmentOrm, PortfolioOrm, AccountFundOrm,
+    PortfolioSnapshotOrm, CashPlanOrm, StrategyConfigOrm,
+    InvestmentPlanOrm, InvestmentBudgetOrm, PlanExecutionOrm,
+    RangeMetricOrm, PremiumHistoryOrm,
     QdiiPremiumThresholdOrm, OvernightReferenceOrm, UserWatchlistOrm,
     MarketStateDailyOrm, DailyPositionReportOrm, SignalHistoryOrm,
     NotificationLogOrm, NotificationMessageOrm, NotificationDeliveryOrm,
@@ -819,7 +791,6 @@ MODEL_BY_TABLE = {model.__tablename__: model for model in ORM_MODELS}
 # MySQL schema comments.  Keeping them beside the ORM metadata ensures fresh
 # databases and the comment synchronization tool share exactly one definition.
 TABLE_COMMENTS = {
-    "etf_info": "ETF基础信息",
     "benchmark_catalog": "公共指数基准目录",
     "etf_catalog": "公共ETF产品目录",
     "instrument": "跨市场公共标的主数据",
@@ -836,18 +807,15 @@ TABLE_COMMENTS = {
     "user_decision_snapshot": "用户级投资动作判断快照",
     "dashboard_snapshot": "用户首页聚合快照",
     "trade_logs": "真实交易流水",
-    "position_sync_logs": "外部持仓同步记录",
-    "portfolio": "当前持仓计算缓存",
+    "position_adjustment": "不可变持仓校准事实，不产生交易和现金流",
+    "position": "用户当前持仓计算结果，可由交易与调整事实重建",
     "account_funds": "投资账户现金流水",
     "portfolio_snapshots": "投资组合资产快照",
-    "asset_allocation": "ETF目标资产配置",
     "cash_plan": "现金安全规划",
     "strategy_config": "策略参数配置",
     "investment_plan": "长期定投计划",
     "investment_budget": "投资账户月度入金计划",
     "plan_execution": "定投计划执行实例与建议快照",
-    "dca_checkin": "旧版定投打卡兼容记录",
-    "etf_price_history": "ETF历史价格记录",
     "range_metrics": "ETF多周期价格区间指标",
     "premium_history": "QDII场内溢价与单位净值历史",
     "qdii_premium_thresholds": "QDII ETF个性化溢价阈值",
@@ -913,6 +881,7 @@ COMMON_COLUMN_COMMENTS = {
     "detail": "问题详情",
     "resolved_at": "问题解决时间",
     "date": "业务日期，格式YYYY-MM-DD",
+    "effective_date": "持仓校准生效日期，格式YYYY-MM-DD",
     "ts": "记录时间",
     "code": "ETF代码",
     "name": "ETF名称",
@@ -930,8 +899,9 @@ COMMON_COLUMN_COMMENTS = {
     "search_keywords": "搜索关键词",
     "is_default": "是否默认组合：1是，0否",
     "portfolio_id": "所属用户组合ID",
-    "target_type": "目标类型：etf、benchmark或cash",
     "target_key": "目标业务标识",
+    "asset_type": "组合资产类型：etf或cash",
+    "asset_key": "组合资产标识",
     "snapshot_date": "快照代表的业务日期",
     "opportunity_snapshot_id": "引用的公共ETF机会快照ID",
     "opportunity_level": "公共市场机会观察强度：0到3",
@@ -968,6 +938,7 @@ COMMON_COLUMN_COMMENTS = {
     "source_type": "现金流水来源类型",
     "total_asset": "总资产金额",
     "stock_value": "ETF持仓市值",
+    "market_value": "当前行情对应的持仓市值缓存",
     "stock_cost": "ETF持仓成本",
     "cash": "投资账户现金",
     "position_ratio": "权益资产占总资产比例",
@@ -979,7 +950,6 @@ COMMON_COLUMN_COMMENTS = {
     "max_weight": "允许的最大配置比例",
     "min_weight": "允许的最小配置比例",
     "min_cash": "最低现金安全垫",
-    "monthly_invest_amount": "旧版月度投入参数，仅兼容保留",
     "emergency_months": "现金安全评估周期月数",
     "monthly_invest_capacity": "用户确认的月度持续投资能力",
     "investment_capacity_source": "每月持续投资资金来源",
@@ -989,7 +959,10 @@ COMMON_COLUMN_COMMENTS = {
     "param_name": "策略参数名称",
     "param_value": "策略参数值",
     "frequency": "计划频率：weekly或monthly",
-    "normal_amount": "单次基础定投金额",
+    "plan_id": "所属定投计划ID",
+    "execute_rule": "计划执行规则JSON",
+    "boost_rule": "增强投入规则JSON",
+    "amount": "单次基础定投金额",
     "boost_ratio": "增强定投倍率",
     "weekday": "每周执行日或每月执行日配置",
     "status": "当前状态",
@@ -1054,15 +1027,15 @@ COMMON_COLUMN_COMMENTS = {
     "reason": "信号原因",
     "viewed_at": "用户查看时间，仅表示已读",
     "handled_at": "旧版处理时间，仅兼容保留",
+    "deleted_at": "软删除时间",
     "last_send_time": "最近一次通知发送时间",
     "key": "配置键",
     "value": "配置值",
-    "username": "登录账号，系统内唯一",
     "email": "登录邮箱，标准化后系统内唯一",
-    "password_hash": "不可逆密码摘要",
     "privacy_policy_version": "用户同意的隐私政策版本",
     "privacy_accepted_at": "用户同意隐私政策时间",
     "display_name": "用户显示名称",
+    "avatar_url": "用户头像资源地址",
     "role": "用户角色：admin或user",
     "user_id": "所属用户ID",
     "refresh_token_hash": "刷新令牌SHA-256摘要",
@@ -1128,7 +1101,6 @@ COLUMN_COMMENT_OVERRIDES = {
         "action": "建议动作：base、enhance或wait",
         "status": "执行状态：pending、completed、waited、missed或skipped",
     },
-    "dca_checkin": {"status": "旧版打卡状态"},
     "premium_history": {"source": "溢价或净值数据来源"},
     "signal_history": {"level": "信号关注等级"},
 }

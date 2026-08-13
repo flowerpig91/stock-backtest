@@ -153,7 +153,7 @@ onMounted(load)
               <el-tag size="small" :type="row.plan.status === 'active' ? 'success' : 'info'">
                 {{ PLAN_STATUS[row.plan.status] ?? row.plan.status }}
               </el-tag>
-              <div class="muted">{{ row.plan.frequency === 'weekly' ? '每周' : '每月' }} {{ money(row.plan.normal_amount) }}</div>
+              <div class="muted">{{ row.plan.frequency === 'weekly' ? '每周' : '每月' }} {{ money(row.plan.amount) }}</div>
             </template>
             <span v-else class="muted">未配置</span>
           </template>

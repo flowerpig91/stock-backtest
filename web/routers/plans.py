@@ -7,7 +7,7 @@ from monitor.database.orm_base import transactional
 from monitor.services import plan_service as service
 from monitor.services.errors import NotFoundError, ValidationError
 from web import deps
-from web.schemas import CheckinIn, PlanIn, PlanStatusIn
+from web.schemas import PlanIn, PlanStatusIn
 
 router = APIRouter(tags=["plans"])
 
@@ -15,13 +15,13 @@ router = APIRouter(tags=["plans"])
 class PlanCreateIn(BaseModel):
     instrument_id: int = Field(gt=0, description="公共ETF标的内部ID")
     frequency: Literal["weekly", "monthly"] = "weekly"
-    normal_amount: float = Field(default=0, ge=0)
+    amount: float = Field(default=0, ge=0)
     boost_ratio: float = Field(default=1.5, ge=1)
     weekday: str | None = None
-    status: Literal["active", "paused", "disabled"] = "active"
+    status: Literal["active", "paused", "ended"] = "active"
     start_date: str | None = None
 
-    def to_legacy(self, code: str) -> PlanIn:
+    def to_plan(self, code: str) -> PlanIn:
         return PlanIn(code=code, **self.model_dump(exclude={"instrument_id"}))
 
 
@@ -45,35 +45,49 @@ def set_plan(body: PlanCreateIn,
     code = code_for_instrument_id(body.instrument_id)
     if code is None:
         raise HTTPException(404, "ETF 不存在")
-    return service.set_plan(body.to_legacy(code), user.id)
+    try:
+        return service.create_plan(body.to_plan(code), user.id)
+    except ValidationError as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
-@router.patch("/plans/{instrument_id}/status")
-@transactional
-def set_plan_status(
-    instrument_id: int, body: PlanStatusIn,
-    user: UserOrm = Depends(deps.current_user)
+@router.put("/plans/id/{plan_id}")
+def update_plan(
+    plan_id: int, body: PlanCreateIn,
+    user: UserOrm = Depends(deps.current_user),
 ) -> dict:
     from monitor.instrument_service import code_for_instrument_id
-    code = code_for_instrument_id(instrument_id)
+    code = code_for_instrument_id(body.instrument_id)
     if code is None:
         raise HTTPException(404, "ETF 不存在")
     try:
-        return service.set_plan_status(code, body, user.id)
+        return service.update_plan(plan_id, body.to_plan(code), user.id)
+    except NotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.patch("/plans/id/{plan_id}/status")
+@transactional
+def set_plan_status_by_id(
+    plan_id: int, body: PlanStatusIn,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    try:
+        return service.set_plan_status_by_id(plan_id, body, user.id)
     except NotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
 
 
-@router.delete("/plans/{instrument_id}")
+@router.delete("/plans/id/{plan_id}")
 @transactional
-def delete_plan(instrument_id: int,
-                user: UserOrm = Depends(deps.current_user)) -> dict:
-    from monitor.instrument_service import code_for_instrument_id
-    code = code_for_instrument_id(instrument_id)
-    if code is None:
-        raise HTTPException(404, "ETF 不存在")
+def end_plan_by_id(
+    plan_id: int,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
     try:
-        return service.delete_plan(code, user.id)
+        return service.end_plan_by_id(plan_id, user.id)
     except NotFoundError as exc:
         raise HTTPException(404, str(exc)) from exc
 
@@ -87,21 +101,3 @@ def list_plan_executions(
     user: UserOrm = Depends(deps.current_user),
 ) -> list[dict]:
     return service.list_plan_executions(user.id, start, end, code, status)
-
-
-@router.get("/dca-checkin")
-def list_checkins(code: str | None = None, since: str | None = None,
-                  user: UserOrm = Depends(deps.current_user)) -> list[dict]:
-    return service.list_checkins(user.id, code, since)
-
-
-@router.post("/dca-checkin")
-@transactional
-def create_checkin(body: CheckinIn,
-                   user: UserOrm = Depends(deps.current_user)) -> dict:
-    try:
-        return service.create_checkin(user.id, body)
-    except NotFoundError as exc:
-        raise HTTPException(404, str(exc)) from exc
-    except ValidationError as exc:
-        raise HTTPException(400, str(exc)) from exc

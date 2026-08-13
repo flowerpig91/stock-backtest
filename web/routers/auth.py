@@ -15,19 +15,8 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 PRIVACY_POLICY_VERSION = "2026-08-10"
 
 
-class LoginRequest(BaseModel):
-    username: str = Field(min_length=1, max_length=64)
-    password: str = Field(min_length=1, max_length=256)
-    device_id: str | None = Field(default=None, max_length=128)
-
-
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=20)
-
-
-class ChangePasswordRequest(BaseModel):
-    current_password: str = Field(min_length=1, max_length=256)
-    new_password: str = Field(min_length=8, max_length=256)
 
 
 class EmailCodeRequest(BaseModel):
@@ -51,23 +40,6 @@ class DeleteAccountRequest(BaseModel):
     confirmation: Literal["DELETE"] = Field(description="删除确认固定传 DELETE")
     verification_code: str | None = Field(
         default=None, min_length=4, max_length=12, description="邮箱账号删除验证码")
-    current_password: str | None = Field(
-        default=None, min_length=1, max_length=256, description="旧用户名账号当前密码")
-
-
-@router.post("/login")
-@transactional
-def login(body: LoginRequest) -> dict:
-    user = auth.authenticate(body.username.strip(), body.password)
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="账号或密码不正确",
-        )
-    return {
-        **auth.issue_tokens(user, body.device_id),
-        "user": auth.public_user(user),
-    }
 
 
 def _client_key(request: Request) -> str:
@@ -160,32 +132,15 @@ def me(user: UserOrm = Depends(deps.current_user)) -> dict:
     return auth.public_user(user)
 
 
-@router.put("/password")
-@transactional
-def change_password(
-    body: ChangePasswordRequest,
-    user: UserOrm = Depends(deps.current_user),
-) -> dict:
-    if not auth.change_password(user.id, body.current_password, body.new_password):
-        raise HTTPException(status_code=400, detail="当前密码不正确")
-    return {"ok": True, "message": "密码已修改，请重新登录"}
-
-
 @router.delete("/account")
 def delete_account(
     body: DeleteAccountRequest,
     request: Request,
     user: UserOrm = Depends(deps.current_user),
 ) -> dict:
-    """永久删除当前账号和全部用户私有记录，公共市场事实不受影响。"""
-    if user.email:
-        if not body.verification_code:
-            raise HTTPException(400, "请输入邮箱验证码确认删除")
-        _verify_email_code(
-            request, user.email, body.verification_code, "delete_account")
-    else:
-        if not body.current_password or not auth.verify_password(
-                body.current_password, user.password_hash):
-            raise HTTPException(400, "当前密码不正确")
+    """注销并匿名化当前账号；账务事实按不可变原则保留。"""
+    if not user.email or not body.verification_code:
+        raise HTTPException(400, "请输入邮箱验证码确认删除")
+    _verify_email_code(request, user.email, body.verification_code, "delete_account")
     auth.delete_account(int(user.id))
-    return {"deleted": True, "message": "账号和用户私有数据已永久删除"}
+    return {"deleted": True, "message": "账号已注销，个人身份信息已匿名化"}

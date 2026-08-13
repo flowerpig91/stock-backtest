@@ -1,7 +1,7 @@
 """
 定投计划管理
 
-读取 investment_plan（code / frequency / normal_amount / boost_ratio），结合当前回撤区，
+读取 investment_plan（code / frequency / amount / boost_ratio），结合当前回撤区，
 每天给出“本周该投多少”：
 
   正常区 / 关注区   → 常规金额
@@ -39,7 +39,7 @@ def build_plan(zone_by_code: dict[str, str], name_by_code: dict[str, str]) -> li
     multipliers = _multipliers()
     for plan in db.get_investment_plans():
         code = plan["code"]
-        normal = plan["normal_amount"] or 0.0
+        normal = plan["amount"] or 0.0
         if normal <= 0:
             continue
         zone = zone_by_code.get(code, "normal")

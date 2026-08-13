@@ -24,11 +24,7 @@ def _now() -> str:
 
 class ProfileUpdate(BaseModel):
     display_name: str = Field(min_length=1, max_length=128)
-
-
-class PasswordUpdate(BaseModel):
-    current_password: str = Field(min_length=1, max_length=256)
-    new_password: str = Field(min_length=8, max_length=256)
+    avatar_url: str | None = Field(default=None, max_length=1024)
 
 
 class DeviceIn(BaseModel):
@@ -86,21 +82,11 @@ def update_profile(
     with session_scope() as session:
         current = session.get(UserOrm, user.id)
         current.display_name = body.display_name.strip()
+        current.avatar_url = body.avatar_url.strip() if body.avatar_url else None
         current.updated_at = _now()
         session.flush()
         result = auth.public_user(current)
     return result
-
-
-@router.put("/me/password")
-@transactional
-def update_password(
-    body: PasswordUpdate,
-    user: UserOrm = Depends(deps.current_user),
-) -> dict:
-    if not auth.change_password(user.id, body.current_password, body.new_password):
-        raise HTTPException(status_code=400, detail="当前密码不正确")
-    return {"ok": True, "message": "密码已修改，所有设备需要重新登录"}
 
 
 @router.post("/devices")

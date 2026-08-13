@@ -7,51 +7,42 @@ from unittest.mock import patch
 from types import SimpleNamespace
 
 from web.routers.plans import (
-    delete_plan, get_plan_overview, list_plans, set_plan_status,
+    end_plan_by_id, get_plan_overview, list_plans, set_plan_status_by_id,
 )
 from web.schemas import PlanStatusIn
 
 
 class PlanOverviewTests(unittest.TestCase):
     @patch("monitor.services.plan_service.snapshot_service.invalidate_dashboard")
-    @patch("monitor.instrument_service.code_for_instrument_id", return_value="510300")
     @patch("monitor.services.plan_service.db.get_etf_info")
-    @patch("monitor.services.plan_service.db.set_investment_plan")
-    @patch("monitor.services.plan_service.db.get_investment_plan")
+    @patch("monitor.services.plan_service.db.set_investment_plan_status_by_id")
     def test_plan_can_pause_and_resume_without_replacing_configuration(
-        self, get_plan, set_plan, etf, _resolve, invalidate,
+        self, set_status, etf, invalidate,
     ) -> None:
-        get_plan.side_effect = [
-            {"code": "510300", "frequency": "weekly", "normal_amount": 1500,
-             "boost_ratio": 1.5, "weekday": "thu", "status": "active",
-             "start_date": "2026-07-01"},
-            {"code": "510300", "frequency": "weekly", "normal_amount": 1500,
-             "boost_ratio": 1.5, "weekday": "thu", "status": "paused",
-             "start_date": "2026-07-01"},
-        ]
+        set_status.return_value = {"id": 88, "code": "510300", "status": "paused"}
         etf.return_value = SimpleNamespace(name="沪深300ETF")
 
-        result = set_plan_status(
+        result = set_plan_status_by_id(
             88, PlanStatusIn(status="paused"),
             SimpleNamespace(id=7),
         )
 
         self.assertEqual(result["status"], "paused")
         self.assertEqual(result["name"], "沪深300ETF")
-        self.assertEqual(set_plan.call_args.kwargs["normal_amount"], 1500)
+        set_status.assert_called_once_with(7, 88, "paused")
         invalidate.assert_called_once_with(7)
 
     @patch("monitor.services.plan_service.snapshot_service.invalidate_dashboard")
-    @patch("monitor.services.plan_service.db.delete_investment_plan", return_value=True)
-    @patch("monitor.instrument_service.code_for_instrument_id", return_value="510300")
+    @patch("monitor.services.plan_service.db.set_investment_plan_status_by_id")
     def test_delete_plan_preserves_history_contract(
-        self, _resolve, delete, invalidate,
+        self, end, invalidate,
     ) -> None:
-        result = delete_plan(88, SimpleNamespace(id=7))
+        end.return_value = {"id": 88, "code": "510300", "status": "ended"}
+        result = end_plan_by_id(88, SimpleNamespace(id=7))
 
-        delete.assert_called_once_with("510300", 7)
+        end.assert_called_once_with(7, 88, "ended")
         invalidate.assert_called_once_with(7)
-        self.assertEqual(result["removed"], "510300")
+        self.assertEqual(result["id"], 88)
         self.assertIn("历史已保留", result["note"])
 
     @patch("monitor.plan_execution_service.first_execution_dates",
@@ -89,11 +80,11 @@ class PlanOverviewTests(unittest.TestCase):
         period = today.strftime("%Y-%m")
         plans.return_value = [
             {"code": "510300", "frequency": "weekly",
-             "normal_amount": 1500, "status": "active"},
+             "amount": 1500, "status": "active"},
             {"code": "513050", "frequency": "monthly",
-             "normal_amount": 2000, "status": "active"},
+             "amount": 2000, "status": "active"},
             {"code": "588000", "frequency": "weekly",
-             "normal_amount": 1000, "status": "paused"},
+             "amount": 1000, "status": "paused"},
         ]
         executions.return_value = [
             {"scheduled_date": f"{period}-01", "status": "completed",

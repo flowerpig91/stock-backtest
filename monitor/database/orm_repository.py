@@ -10,8 +10,8 @@ from monitor.database import mysql_queries as _queries
 from monitor.database.models import PortfolioSnapshot, Position, TradeLog
 from monitor.database.orm_base import create_schema, session_scope
 from monitor.database.orm_models import (
-    AccountFundOrm, DailyPositionReportOrm, EtfPriceHistoryOrm, PortfolioOrm,
-    PortfolioSnapshotOrm, TradeLogOrm, UserOrm,
+    AccountFundOrm, DailyPositionReportOrm, InstrumentOrm, MarketDailyBarOrm,
+    PortfolioOrm, PortfolioSnapshotOrm, TradeLogOrm, UserOrm,
 )
 from monitor.database.sqlalchemy_compat import get_compat_connection
 
@@ -33,8 +33,6 @@ def init_db() -> None:
     from monitor.notification.message_service import seed_templates
     seed_templates()
     _queries.backfill_premium_statistics()
-    from monitor.database.user_migration import migrate_initial_user
-    migrate_initial_user()
 
 
 def backup_db(backup_dir=None):
@@ -109,13 +107,15 @@ def get_price_on_or_before(code: str, date: str) -> float | None:
     使用 ORM 查询，确保 MySQL 上的排序和空值行为明确。
     """
     with session_scope() as session:
-        history = session.scalar(
-            select(EtfPriceHistoryOrm).where(
-                EtfPriceHistoryOrm.code == code,
-                EtfPriceHistoryOrm.date <= date,
-                EtfPriceHistoryOrm.price.is_not(None),
-            ).order_by(
-                EtfPriceHistoryOrm.date.desc(), EtfPriceHistoryOrm.id.desc()
+        bar = session.scalar(
+            select(MarketDailyBarOrm)
+            .join(InstrumentOrm,
+                  InstrumentOrm.instrument_id == MarketDailyBarOrm.instrument_id)
+            .where(InstrumentOrm.symbol == code,
+                   MarketDailyBarOrm.trade_date <= date)
+            .order_by(
+                MarketDailyBarOrm.trade_date.desc(),
+                MarketDailyBarOrm.id.desc(),
             ).limit(1)
         )
         report = session.scalar(
@@ -128,10 +128,10 @@ def get_price_on_or_before(code: str, date: str) -> float | None:
             ).limit(1)
         )
         candidates = []
-        if history is not None:
-            candidates.append((history.date, 0, history.id, history.price))
+        if bar is not None:
+            candidates.append((bar.trade_date, 1, bar.id, bar.close))
         if report is not None:
-            candidates.append((report.date, 1, report.id, report.current_price))
+            candidates.append((report.date, 2, report.id, report.current_price))
         if not candidates:
             return None
         return float(max(candidates, key=lambda item: item[:3])[3])
@@ -190,7 +190,10 @@ def upsert_position(p: Position, user_id: int) -> None:
             PortfolioOrm.instrument_id == p.instrument_id,
         )) if p.instrument_id is not None else None
         if row is None:
-            row = session.get(PortfolioOrm, (p.code, user_id))
+            row = session.scalar(select(PortfolioOrm).where(
+                PortfolioOrm.user_id == user_id,
+                PortfolioOrm.code == p.code,
+            ))
         if row is None:
             row = PortfolioOrm(
                 code=p.code, user_id=user_id, instrument_id=p.instrument_id)
@@ -209,7 +212,10 @@ def get_position(user_id: int | None, code: str) -> Position | None:
     from monitor.user_scope import scoped_user_id
     user_id = scoped_user_id(user_id)
     with session_scope() as session:
-        row = session.get(PortfolioOrm, (code, user_id))
+        row = session.scalar(select(PortfolioOrm).where(
+            PortfolioOrm.user_id == user_id,
+            PortfolioOrm.code == code,
+        ))
         return Position(**_row_dict(row)) if row else None
 
 

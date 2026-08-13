@@ -82,11 +82,66 @@ def compute_discipline(code: str | None = None, period: str = "ytd",
 
     total = _summarize(items)
 
+    habit_start, habit_end = _habit_period()
+    execution_service.generate_execution_instances(habit_start, habit_end)
+    execution_service.refresh_execution_statuses(
+        start=habit_start, end=habit_end)
+    habit_executions = execution_service.list_execution_instances(
+        start=habit_start, end=habit_end, code=code)
+    lifetime_executions = execution_service.list_execution_instances(code=code)
+
     return {
         "period": period, "start": start, "end": end,
         "items": items,
         "total": total,
+        "lifetime_completed_count": sum(
+            row.get("status") == "completed"
+            and row.get("lifecycle_status") != "not_started"
+            for row in lifetime_executions
+        ),
+        "habit_weeks": build_habit_weeks(habit_executions),
     }
+
+
+def build_habit_weeks(executions: list[dict], today: _date | None = None,
+                      weeks: int = 52) -> list[dict]:
+    """按周汇总计划纪律，固定返回从旧到新的最近 ``weeks`` 周。
+
+    一周只有在存在已生效的计划实例，且这些实例全部 completed 时点亮。
+    not_started 实例仅保留计划日历，不代表用户当时已有应执行计划。
+    """
+    today = today or _date.today()
+    current_week_start = today - timedelta(days=today.weekday())
+    first_week_start = current_week_start - timedelta(weeks=weeks - 1)
+    statuses_by_week: dict[_date, list[str]] = {}
+    for execution in executions:
+        if execution.get("lifecycle_status") == "not_started":
+            continue
+        scheduled = _date.fromisoformat(str(execution["scheduled_date"])[:10])
+        week_start = scheduled - timedelta(days=scheduled.weekday())
+        if first_week_start <= week_start <= current_week_start:
+            statuses_by_week.setdefault(week_start, []).append(
+                str(execution.get("status") or "pending"))
+
+    result = []
+    for offset in range(weeks):
+        week_start = first_week_start + timedelta(weeks=offset)
+        statuses = statuses_by_week.get(week_start, [])
+        result.append({
+            "week_start": week_start.isoformat(),
+            "completed": bool(statuses) and all(
+                status == "completed" for status in statuses),
+        })
+    return result
+
+
+def _habit_period(today: _date | None = None, weeks: int = 52) -> tuple[str, str]:
+    today = today or _date.today()
+    current_week_start = today - timedelta(days=today.weekday())
+    return (
+        (current_week_start - timedelta(weeks=weeks - 1)).isoformat(),
+        (current_week_start + timedelta(days=6)).isoformat(),
+    )
 
 
 def _compute_one(code: str, executions: list[dict]) -> dict:

@@ -18,7 +18,7 @@ def monthly_base_demand(period: str) -> dict:
         if plan.get("status") != "active":
             continue
         dates = plan_execution_service.scheduled_dates(plan, start, end)
-        amount = float(plan.get("normal_amount") or 0.0)
+        amount = float(plan.get("amount") or 0.0)
         demand = round(amount * len(dates), 2)
         if demand <= 0:
             continue

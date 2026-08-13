@@ -42,6 +42,18 @@ _EXECUTION_GENERATION_LOCK = RLock()
 _DEADLOCK_RETRY_DELAYS = (0.05, 0.15, 0.35)
 
 
+def completion_target(instance: dict) -> float:
+    """返回判断用户是否完成本期计划所用的金额。
+
+    市场规则可以把建议金额降为 0（暂停/数据不完整），但用户一旦仍按长期计划
+    买入，这笔纪律事实应按基础计划金额结算，不能永久停留在 pending。
+    """
+    suggested = max(0.0, float(instance.get("suggested_amount") or 0.0))
+    if suggested > 0:
+        return suggested
+    return max(0.0, float(instance.get("planned_amount") or 0.0))
+
+
 def allocate_funding_budgets(
     demands: list[dict],
     available_cash: float,
@@ -319,7 +331,7 @@ def _insert_execution_instances(user_id: int, range_start: date,
     now = _now()
     with db.get_conn() as conn:
         for plan in plans:
-            amount = float(plan.get("normal_amount") or 0.0)
+            amount = float(plan.get("amount") or 0.0)
             if amount <= 0:
                 continue
             frequency = plan.get("frequency") or "weekly"
@@ -331,13 +343,13 @@ def _insert_execution_instances(user_id: int, range_start: date,
                 started = first_date is not None and window_end >= first_date
                 conn.execute(
                     "INSERT OR IGNORE INTO plan_execution("
-                    "user_id,instrument_id,code,scheduled_date,window_end,"
+                    "plan_id,user_id,instrument_id,code,scheduled_date,window_end,"
                     "planned_amount,suggested_amount,"
                     "action,status,lifecycle_status,actual_amount,execution_note,"
                     "created_at,updated_at"
-                    ") VALUES(?,?,?,?,?,?,?,'base',?,?,0,'',?,?)",
+                    ") VALUES(?,?,?,?,?,?,?,?,'base',?,?,0,'',?,?)",
                     (
-                        user_id, plan["instrument_id"], plan["code"],
+                        plan["id"], user_id, plan["instrument_id"], plan["code"],
                         scheduled.isoformat(), window_end.isoformat(),
                         amount, amount, "pending" if started else "not_started",
                         "active" if started else "not_started", now, now,
@@ -490,7 +502,6 @@ def refresh_execution_status(
     instance = get_execution_instance(user_id, execution_id)
     if instance is None:
         return None
-
     reconcile_execution_lifecycles(user_id, instance["code"])
     instance = get_execution_instance(user_id, execution_id)
     if instance is None:
@@ -504,7 +515,7 @@ def refresh_execution_status(
             (user_id, execution_id),
         ).fetchone()
         actual_amount = round(float(row["amount"] or 0.0), 2)
-        target = float(instance["suggested_amount"] or 0.0)
+        target = completion_target(instance)
 
         current_status = instance["status"]
         if instance["lifecycle_status"] == "not_started":

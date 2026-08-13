@@ -60,7 +60,7 @@ def evaluate_cash(cash: float, total_asset: float) -> dict:
 def evaluate_cash_plan(current_cash: float | None = None) -> dict:
     """
     现金流计划前瞻：安全垫和评估周期来自 cash_plan，未来投入需求来自 active
-    investment_plan 的真实执行日历。cash_plan.monthly_invest_amount 仅保留旧接口兼容，
+    investment_plan 的真实执行日历。
     不再参与正式资金能力判断。
 
     Returns:
@@ -104,7 +104,6 @@ def evaluate_cash_plan(current_cash: float | None = None) -> dict:
         "available_cash": capacity["available_cash"],
         "coverage_month": capacity["coverage_month"],
         "capacity_status": capacity["capacity_status"],
-        "configured_monthly_invest": plan.get("monthly_invest_amount") or 0.0,
     }
 
 
@@ -131,7 +130,7 @@ def evaluate_funding_capacity(
     for investment_plan in db.get_investment_plans():
         if investment_plan.get("status") != "active":
             continue
-        amount = float(investment_plan.get("normal_amount") or 0.0)
+        amount = float(investment_plan.get("amount") or 0.0)
         if amount <= 0:
             continue
         count = len(execution_service.scheduled_dates(
@@ -239,7 +238,7 @@ def suggested_monthly_invest() -> float:
     for p in db.get_investment_plans():
         if p.get("status") != "active":
             continue
-        amount = p.get("normal_amount") or 0.0
+        amount = p.get("amount") or 0.0
         total += amount * (52 / 12) if p.get("frequency") == "weekly" else amount
     return round(total, 2)
 

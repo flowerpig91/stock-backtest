@@ -32,7 +32,12 @@ def get_strategy_config() -> dict:
 
 @router.put("/strategy-config")
 @transactional
-def set_strategy_config(body: StrategyParamIn) -> dict:
+def set_strategy_config(
+    body: StrategyParamIn,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    if user.role != "admin":
+        raise HTTPException(403, "只有管理员可以修改平台策略规则")
     if body.strategy_name not in _KNOWN_STRATEGIES:
         raise HTTPException(400, f"未知策略组：{body.strategy_name}")
     db.set_strategy_param(body.strategy_name, body.param_name, body.param_value)
@@ -40,10 +45,10 @@ def set_strategy_config(body: StrategyParamIn) -> dict:
 
 
 @router.get("/cash-plan")
-def get_cash_plan() -> dict:
+def get_cash_plan(user: UserOrm = Depends(deps.current_user)) -> dict:
     from monitor.strategy import cash_defense
     return {
-        "plan": db.get_cash_plan(),
+        "plan": db.get_cash_plan(user.id),
         "evaluation": cash_defense.evaluate_cash_plan(),
         "suggested_monthly": cash_defense.suggested_monthly_invest(),
     }
@@ -53,21 +58,36 @@ def get_cash_plan() -> dict:
 @transactional
 def set_cash_plan(body: CashPlanIn, user: UserOrm = Depends(deps.current_user)) -> dict:
     from monitor.strategy import cash_defense
-    db.set_cash_plan(body.min_cash, body.monthly_invest_amount, body.emergency_months,
-                     body.monthly_invest_capacity)
+    current = db.get_cash_plan(user.id) or {}
+    emergency_months = (
+        body.emergency_months if body.emergency_months is not None
+        else float(current.get("emergency_months") or 6)
+    )
+    db.set_cash_plan(user.id, body.min_cash, emergency_months,
+                     body.monthly_invest_capacity,
+                     body.investment_capacity_source
+                     if "investment_capacity_source" in body.model_fields_set
+                     else current.get("investment_capacity_source"))
     snapshot_service.invalidate_dashboard(user.id)
-    return {"plan": db.get_cash_plan(),
+    return {"plan": db.get_cash_plan(user.id),
             "evaluation": cash_defense.evaluate_cash_plan()}
 
 
 @router.get("/system-config")
-def get_system_config() -> dict:
+def get_system_config(user: UserOrm = Depends(deps.current_user)) -> dict:
+    if user.role != "admin":
+        raise HTTPException(403, "只有管理员可以查看平台配置")
     return db.all_system_config()
 
 
 @router.put("/system-config")
 @transactional
-def set_system_config(body: SystemConfigIn) -> dict:
+def set_system_config(
+    body: SystemConfigIn,
+    user: UserOrm = Depends(deps.current_user),
+) -> dict:
+    if user.role != "admin":
+        raise HTTPException(403, "只有管理员可以修改平台配置")
     if body.key.lower() in _FORBIDDEN_CONFIG_KEYS:
         raise HTTPException(
             400, f"{body.key} 属于密钥，只能通过服务器环境变量设置，不接受 API 写入")

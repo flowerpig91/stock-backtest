@@ -3,7 +3,7 @@ QDII 溢价独立模块
 
 单次判定（涨跌区间归类）复用 monitor.strategy.premium.evaluate_premium，不重复实现；
 本模块新增两件事：
-  1. 落库到独立的 premium_history 表（含数据来源 source，不再复用 etf_price_history
+  1. 落库到独立的 premium_history 表（含数据来源 source）
      的 iopv/premium 列——那张表现在只管场内价，溢价是完全独立的关注点）。
   2. premium_anomaly()：把"当前溢价"放进"过去一年平均溢价"的语境里看，
      纳指/标普这类长期存在场内溢价的标的，5% 溢价可能是常态也可能是异常，

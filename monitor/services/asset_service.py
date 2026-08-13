@@ -65,16 +65,20 @@ def get_asset_analytics(user_id: int, months: int = 12) -> dict:
         float(row.get("amount") or 0) for row in db.get_account_funds(user_id)
         if row.get("change_type") == "dividend"), 2)
     current_value = float(assets.get("stock_value") or 0)
-    total_profit = round(current_value + cumulative_sell + dividends - cumulative_buy, 2)
+    total_profit = round(float(assets.get("total_profit") or 0), 2)
+    realized_profit = round(float(assets.get("realized_profit") or 0), 2)
+    unrealized_profit = round(float(assets.get("unrealized_profit") or 0), 2)
     performance = {
         "cumulative_invested": cumulative_buy,
         "cumulative_sold": cumulative_sell,
         "dividend_income": dividends,
         "current_investment_asset": round(current_value, 2),
         "cumulative_profit": total_profit,
+        "total_profit": total_profit,
+        "realized_profit": realized_profit,
         "return_rate": round(total_profit / cumulative_buy, 4)
         if cumulative_buy > 0 else None,
-        "unrealized_profit": assets.get("total_profit_loss", 0),
+        "unrealized_profit": unrealized_profit,
         "unrealized_return_rate": assets.get("total_profit_rate", 0),
         # 当前持仓表现可由持仓成本与行情直接验证；历史持仓校准可能没有
         # 对应卖出流水，因此累计买入额不能直接充当当前持仓成本。
@@ -83,6 +87,7 @@ def get_asset_analytics(user_id: int, months: int = 12) -> dict:
             float(assets.get("total_profit_loss") or 0), 2),
         "current_position_return_rate": round(
             float(assets.get("total_profit_rate") or 0), 4),
+        "profit_data_complete": bool(assets.get("profit_data_complete", True)),
     }
 
     snapshots = sorted(
@@ -254,8 +259,8 @@ def link_trade_to_plan(user_id: int, trade_id: int, body: TradePlanLinkIn) -> di
 @transactional
 def sync_position(code: str, body: PositionSyncIn,
                   user_id: int | None = None) -> dict:
-    """快速同步持仓（模式B）。写 position_sync_logs 作为重算起点，
-    不覆盖也不删除任何 trade_logs——两个真相源各自只增不改。"""
+    """快速同步持仓。写 position_adjustment 校准事实作为重算起点，
+    不覆盖也不删除任何 trade_logs。"""
     try:
         result = ps.sync_position(user_id, code, body.shares, body.avg_cost,
                                   date=body.date, note=body.note)
@@ -276,7 +281,7 @@ def sync_position(code: str, body: PositionSyncIn,
 
 
 def list_sync_logs(user_id: int, code: str) -> list[dict]:
-    latest = db.get_latest_sync(user_id, code)
+    latest = db.get_latest_adjustment(user_id, code)
     if not latest:
         return []
     from dataclasses import asdict

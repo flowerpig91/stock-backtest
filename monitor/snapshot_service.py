@@ -448,8 +448,8 @@ def observation_detail(user_id: int, code: str) -> dict | None:
     from monitor.portfolio import asset_calculator
     portfolio = architecture_service.portfolio_detail(user_id)
     target = next((row for row in portfolio.get("allocations", [])
-                   if row.get("target_type") == "etf"
-                   and row.get("target_key") == code), None)
+                   if row.get("asset_type") == "etf"
+                   and row.get("asset_key") == code), None)
     today = date.today().isoformat()
     positions = db.get_positions(user_id, nonzero=True)
     prices = {
@@ -495,7 +495,7 @@ def observation_detail(user_id: int, code: str) -> dict | None:
         "personal": {
             "position_market_value": current_value if position else None,
             "plan_frequency": plan.get("frequency") if plan else None,
-            "plan_amount": plan.get("normal_amount") if plan else None,
+            "plan_amount": plan.get("amount") if plan else None,
             "plan_status": plan.get("status") if plan else None,
             "target_weight": target.get("target_weight") if target else None,
             "allocation_status": allocation_status,

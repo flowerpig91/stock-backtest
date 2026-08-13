@@ -22,13 +22,13 @@ class MySQLOnlyTests(unittest.TestCase):
     def test_core_mysql_tables_are_registered(self):
         self.assertTrue({
             "users", "etf_catalog", "investment_plan", "plan_execution",
-            "trade_logs", "portfolio", "account_funds", "dashboard_snapshot",
+            "trade_logs", "position", "account_funds", "dashboard_snapshot",
         }.issubset(Base.metadata.tables))
 
     def test_client_routes_remain_registered(self):
         paths = set(app.openapi()["paths"])
         self.assertTrue({
-            "/api/v1/auth/login", "/api/v1/dashboard", "/api/v1/plans",
+            "/api/v1/auth/email/login", "/api/v1/dashboard", "/api/v1/plans",
             "/api/v1/positions", "/api/v1/trades", "/api/v1/opportunities",
         }.issubset(paths))
         self.assertIn("/api/v1/user-watchlist/{instrument_id}", paths)

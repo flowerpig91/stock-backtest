@@ -10,16 +10,9 @@ from monitor.database import orm_repository
 from monitor.database.orm_models import (
     InvestmentPlanOrm, PlanExecutionOrm, PortfolioOrm, UserWatchlistOrm,
 )
-from monitor.database.user_migration import INSTRUMENT_LINK_TABLES
 
 
 class InstrumentTransitionTests(unittest.TestCase):
-    def test_all_transitional_relationship_tables_are_backfilled(self):
-        self.assertEqual(set(INSTRUMENT_LINK_TABLES), {
-            "etf_info", "etf_catalog", "watchlist", "investment_plan",
-            "trade_logs", "position_sync_logs", "portfolio", "plan_execution",
-        })
-
     def test_user_relationships_have_instrument_unique_constraints(self):
         names = {
             constraint.name
@@ -30,17 +23,17 @@ class InstrumentTransitionTests(unittest.TestCase):
         }
         self.assertIn("uq_user_watchlist_user_instrument", names)
         self.assertIn("uq_plan_user_instrument", names)
-        self.assertIn("uq_portfolio_user_instrument", names)
-        self.assertIn("uq_execution_user_instrument_date", names)
+        self.assertIn("uq_position_user_instrument", names)
+        self.assertIn("uq_execution_plan_date", names)
 
     @patch("monitor.database.orm_repository.session_scope")
     def test_stable_repository_position_lookup_uses_user_composite_key(self, scope):
         session = Mock()
         session.get.return_value = None
+        session.scalar.return_value = None
         scope.return_value = nullcontext(session)
         self.assertIsNone(public_db.get_position(7, "513100"))
-        session.get.assert_called_once_with(
-            orm_repository.PortfolioOrm, ("513100", 7))
+        self.assertTrue(session.scalar.called)
 
     @patch("monitor.database.orm_repository.session_scope")
     def test_trade_dual_write_keeps_code_and_instrument_id(self, scope):

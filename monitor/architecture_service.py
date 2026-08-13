@@ -1,6 +1,7 @@
 """P0 domain services for ETF Catalog, Benchmark and user Portfolios."""
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timedelta
 from datetime import date as _date
@@ -9,17 +10,30 @@ from sqlalchemy import or_, select, text
 
 from monitor.database.orm_base import session_scope
 from monitor.database.orm_models import (
-    AssetAllocationOrm, BenchmarkCatalogOrm, CashPlanOrm, EtfCatalogOrm,
-    EtfInfoOrm, InvestmentPlanOrm, PortfolioAllocationV2Orm,
+    BenchmarkCatalogOrm, CashPlanOrm, EtfCatalogOrm,
+    InvestmentPlanOrm, PortfolioAllocationV2Orm,
     UserPortfolioOrm,
 )
 from monitor import snapshot_service
 from monitor.services import dashboard_service
-from monitor.services.errors import NotFoundError
+from monitor.services.errors import NotFoundError, ValidationError
 
 
 def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _execute_rule(value: str | dict | None) -> dict:
+    """将计划规则 JSON 转成查询层可用字段；坏数据按空规则处理。"""
+    if isinstance(value, dict):
+        return value
+    if not value:
+        return {}
+    try:
+        parsed = json.loads(value)
+        return parsed if isinstance(parsed, dict) else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
 
 
 def _benchmark_code(index_name: str) -> str:
@@ -29,63 +43,12 @@ def _benchmark_code(index_name: str) -> str:
     return "INDEX_" + index_name.encode("utf-8").hex()[:24].upper()
 
 
-def sync_catalog_from_legacy() -> int:
-    """Idempotently mirror legacy ETF metadata into the new public catalog."""
-    now = _now()
-    synced = 0
-    with session_scope() as session:
-        for legacy in session.scalars(select(EtfInfoOrm)).all():
-            from monitor.instrument_service import ensure_cn_etf
-            instrument = ensure_cn_etf(
-                legacy.code, name=legacy.name or legacy.code,
-                currency=legacy.currency or "CNY")
-            legacy.instrument_id = instrument.instrument_id
-            benchmark_id = None
-            if legacy.index_name:
-                code = _benchmark_code(legacy.index_name)
-                benchmark = session.scalar(select(BenchmarkCatalogOrm).where(
-                    BenchmarkCatalogOrm.benchmark_code == code))
-                if benchmark is None:
-                    benchmark = BenchmarkCatalogOrm(
-                        benchmark_code=code, name=legacy.index_name,
-                        market=legacy.market, region=_region(legacy.market),
-                        asset_class=legacy.type, created_at=now,
-                    )
-                    session.add(benchmark)
-                    session.flush()
-                benchmark_id = benchmark.id
-
-            row = session.get(EtfCatalogOrm, legacy.code)
-            if row is None:
-                row = EtfCatalogOrm(
-                    code=legacy.code, name=legacy.name or legacy.code,
-                    created_at=now,
-                )
-                session.add(row)
-            row.name = legacy.name or legacy.code
-            row.instrument_id = instrument.instrument_id
-            row.benchmark_id = benchmark_id
-            row.index_name = legacy.index_name
-            row.market = legacy.market
-            row.region = _region(legacy.market)
-            row.type = legacy.type
-            row.currency = legacy.currency
-            row.is_qdii = int(bool(legacy.is_qdii))
-            row.search_keywords = " ".join(filter(None, (
-                legacy.code, legacy.name, legacy.index_name,
-            )))
-            row.updated_at = now
-            synced += 1
-    return synced
-
-
 def _region(market: str | None) -> str:
     return "overseas" if market and market.upper() in {"QDII", "US", "美股"} else "cn"
 
 
 def search_etfs(user_id: int, query: str = "", limit: int = 20,
                 category: str | None = None) -> list[dict]:
-    sync_catalog_from_legacy()
     with session_scope() as session:
         statement = select(EtfCatalogOrm).where(EtfCatalogOrm.enabled == 1)
         if query.strip():
@@ -112,7 +75,7 @@ def search_etfs(user_id: int, query: str = "", limit: int = 20,
             "SELECT instrument_id FROM investment_plan WHERE user_id=:user_id"
         ), {"user_id": user_id}).scalars().all())
         held = set(session.execute(text(
-            "SELECT instrument_id FROM portfolio WHERE user_id=:user_id AND shares>0"
+            "SELECT instrument_id FROM `position` WHERE user_id=:user_id AND shares>0"
         ), {"user_id": user_id}).scalars().all())
         return [_catalog_dict(
             row, session, row.instrument_id in watched,
@@ -122,7 +85,6 @@ def search_etfs(user_id: int, query: str = "", limit: int = 20,
 
 def add_user_watchlist(user_id: int, instrument_id: int) -> dict | None:
     """App 只提交内部标的 ID；公共资料由 Catalog 负责。"""
-    sync_catalog_from_legacy()
     with session_scope() as session:
         catalog = session.scalar(select(EtfCatalogOrm).where(
             EtfCatalogOrm.instrument_id == int(instrument_id)))
@@ -167,7 +129,6 @@ def remove_user_watchlist(user_id: int, instrument_id: int) -> bool:
 def get_etf(user_id: int, code: str) -> dict | None:
     """Read shared catalog first; fetch and persist metadata only on a miss."""
     code = str(code or "").strip()
-    sync_catalog_from_legacy()
     result = _get_local_etf(user_id, code)
     if result is not None:
         return result
@@ -201,7 +162,7 @@ def _get_local_etf(user_id: int, code: str) -> dict | None:
         ), {"user_id": user_id,
             "instrument_id": row.instrument_id}).scalar_one_or_none() is not None
         held = session.execute(text(
-            "SELECT instrument_id FROM portfolio "
+            "SELECT instrument_id FROM `position` "
             "WHERE user_id=:user_id AND instrument_id=:instrument_id "
             "AND shares>0 LIMIT 1"
         ), {"user_id": user_id,
@@ -213,17 +174,6 @@ def _persist_public_etf(metadata) -> None:
     """Persist provider discovery as public product and instrument master data."""
     now = _now()
     with session_scope() as session:
-        legacy = session.get(EtfInfoOrm, metadata.code)
-        if legacy is None:
-            legacy = EtfInfoOrm(code=metadata.code)
-            session.add(legacy)
-        legacy.name = metadata.name
-        legacy.market = metadata.market
-        legacy.type = metadata.type
-        legacy.index_name = metadata.index_name
-        legacy.currency = metadata.currency
-        legacy.is_qdii = int(metadata.is_qdii)
-
         catalog = session.get(EtfCatalogOrm, metadata.code)
         if catalog is None:
             catalog = EtfCatalogOrm(
@@ -247,7 +197,6 @@ def _persist_public_etf(metadata) -> None:
         from monitor.market_data.sync_service import ensure_legacy_instrument
         instrument = ensure_legacy_instrument(
             metadata.code, "CN", name=metadata.name, currency=metadata.currency)
-        legacy.instrument_id = instrument.instrument_id
         catalog.instrument_id = instrument.instrument_id
 
 
@@ -281,7 +230,6 @@ def get_or_create_default_portfolio(user_id: int) -> UserPortfolioOrm:
 
 
 def portfolio_detail(user_id: int) -> dict:
-    sync_catalog_from_legacy()
     portfolio = get_or_create_default_portfolio(user_id)
     with session_scope() as session:
         allocations = session.scalars(select(PortfolioAllocationV2Orm).where(
@@ -292,16 +240,16 @@ def portfolio_detail(user_id: int) -> dict:
             items = [_portfolio_allocation_dict(row, session) for row in active]
             source = "portfolio"
         else:
-            items = _legacy_portfolio_allocations(user_id, session)
-            source = "legacy_allocation_bridge" if items else "unconfigured"
+            items = []
+            source = "unconfigured"
         total = sum(float(row["target_weight"]) for row in items)
         cash_weight = sum(
             float(row["target_weight"]) for row in items
-            if row["target_type"] == "cash"
+            if row["asset_type"] == "cash"
         )
         equity_weight = sum(
             float(row["target_weight"]) for row in items
-            if row["target_type"] != "cash"
+            if row["asset_type"] != "cash"
         )
         return {
             "id": portfolio.id, "name": portfolio.name, "status": portfolio.status,
@@ -317,82 +265,130 @@ def portfolio_detail(user_id: int) -> dict:
 
 
 def _portfolio_allocation_dict(row: PortfolioAllocationV2Orm, session) -> dict:
-    name = row.target_key
-    if row.target_type == "cash":
+    name = row.asset_key
+    if row.asset_type == "cash":
         name = "现金"
-    elif row.target_type == "etf":
-        etf = session.get(EtfCatalogOrm, row.target_key)
-        name = etf.name if etf else row.target_key
-    elif row.target_type == "benchmark":
+    elif row.asset_type == "etf":
+        etf = session.get(EtfCatalogOrm, row.asset_key)
+        name = etf.name if etf else row.asset_key
+    elif row.asset_type == "benchmark":
         benchmark = session.scalar(select(BenchmarkCatalogOrm).where(
-            BenchmarkCatalogOrm.benchmark_code == row.target_key,
+            BenchmarkCatalogOrm.benchmark_code == row.asset_key,
         ))
-        name = benchmark.name if benchmark else row.target_key
+        name = benchmark.name if benchmark else row.asset_key
     return {
-        "id": row.id, "target_type": row.target_type,
-        "target_key": row.target_key, "display_name": name,
-        "target_weight": float(row.target_weight), "status": row.status,
+        "id": row.id, "asset_type": row.asset_type,
+        "asset_key": row.asset_key, "display_name": name,
+        "target_weight": float(row.target_weight),
+        "min_weight": (float(row.min_weight) if row.min_weight is not None else None),
+        "max_weight": (float(row.max_weight) if row.max_weight is not None else None),
+        "status": row.status,
     }
 
 
-def _legacy_portfolio_allocations(user_id: int, session) -> list[dict]:
-    """旧目标配置仍是真实用户数据，按权益目标比例转换为总资产比例。"""
-    legacy = session.execute(text(
-        "SELECT code,target_weight FROM asset_allocation "
-        "WHERE user_id=:user_id ORDER BY code"
-    ), {"user_id": user_id}).mappings().all()
-    if not legacy:
-        return []
-    cash_percent = session.execute(text(
-        "SELECT param_value FROM strategy_config WHERE user_id=:user_id "
-        "AND strategy_name='allocation' AND param_name='cash_target_weight' LIMIT 1"
-    ), {"user_id": user_id}).scalar_one_or_none()
-    cash_weight = max(0.0, min(1.0, float(cash_percent or 0.0) / 100.0))
-    equity_weight = 1.0 - cash_weight
-    legacy_total = sum(float(row["target_weight"] or 0.0) for row in legacy)
-    if legacy_total <= 0:
-        return []
-    items = []
-    for index, row in enumerate(legacy, start=1):
-        etf = session.get(EtfCatalogOrm, row["code"])
-        weight = float(row["target_weight"] or 0.0) / legacy_total * equity_weight
-        items.append({
-            "id": -index, "target_type": "etf", "target_key": row["code"],
-            "display_name": etf.name if etf else row["code"],
-            "target_weight": round(weight, 6), "status": "active",
-        })
-    if cash_weight > 0:
-        items.append({
-            "id": 0, "target_type": "cash", "target_key": "cash",
-            "display_name": "现金", "target_weight": round(cash_weight, 6),
-            "status": "active",
-        })
-    return items
-
-
-def set_portfolio_allocation(user_id: int, target_type: str, target_key: str,
-                             target_weight: float) -> dict:
+def set_portfolio_allocation(user_id: int, asset_type: str, asset_key: str,
+                             target_weight: float,
+                             min_weight: float | None = None,
+                             max_weight: float | None = None) -> dict:
+    _validate_allocation(asset_type, asset_key, target_weight, min_weight, max_weight)
     portfolio = get_or_create_default_portfolio(user_id)
     now = _now()
     with session_scope() as session:
         row = session.scalar(select(PortfolioAllocationV2Orm).where(
             PortfolioAllocationV2Orm.portfolio_id == portfolio.id,
-            PortfolioAllocationV2Orm.target_type == target_type,
-            PortfolioAllocationV2Orm.target_key == target_key,
+            PortfolioAllocationV2Orm.asset_type == asset_type,
+            PortfolioAllocationV2Orm.asset_key == asset_key,
         ))
         if row is None:
             row = PortfolioAllocationV2Orm(
-                portfolio_id=portfolio.id, target_type=target_type,
-                target_key=target_key, target_weight=target_weight,
+                portfolio_id=portfolio.id, asset_type=asset_type,
+                asset_key=asset_key, target_weight=target_weight,
+                min_weight=min_weight, max_weight=max_weight,
                 status="active", created_at=now,
             )
             session.add(row)
         else:
             row.target_weight = target_weight
+            row.min_weight = min_weight
+            row.max_weight = max_weight
             row.status = "active"
             row.updated_at = now
     snapshot_service.invalidate_dashboard(user_id)
     return portfolio_detail(user_id)
+
+
+def replace_portfolio_allocations(user_id: int, allocations: list[dict]) -> dict:
+    """Atomically replace a portfolio target after validating ETF + CASH = 100%."""
+    if not allocations:
+        raise ValidationError("组合至少需要一个资产目标")
+    identities: set[tuple[str, str]] = set()
+    total = 0.0
+    normalized: list[dict] = []
+    for item in allocations:
+        asset_type = str(item["asset_type"]).lower()
+        asset_key = "cash" if asset_type == "cash" else str(item["asset_key"])
+        weight = float(item["target_weight"])
+        min_weight = item.get("min_weight")
+        max_weight = item.get("max_weight")
+        _validate_allocation(asset_type, asset_key, weight, min_weight, max_weight)
+        identity = (asset_type, asset_key)
+        if identity in identities:
+            raise ValidationError(f"组合中存在重复资产：{asset_type}/{asset_key}")
+        identities.add(identity)
+        total += weight
+        normalized.append({
+            "asset_type": asset_type, "asset_key": asset_key,
+            "target_weight": weight, "min_weight": min_weight,
+            "max_weight": max_weight,
+        })
+    if abs(total - 1.0) > 0.000001:
+        raise ValidationError(f"ETF 与现金目标比例合计必须为 100%，当前为 {total:.2%}")
+
+    portfolio = get_or_create_default_portfolio(user_id)
+    now = _now()
+    with session_scope() as session:
+        rows = session.scalars(select(PortfolioAllocationV2Orm).where(
+            PortfolioAllocationV2Orm.portfolio_id == portfolio.id,
+        )).all()
+        by_identity = {(row.asset_type, row.asset_key): row for row in rows}
+        active_identities = set()
+        for item in normalized:
+            identity = (item["asset_type"], item["asset_key"])
+            active_identities.add(identity)
+            row = by_identity.get(identity)
+            if row is None:
+                row = PortfolioAllocationV2Orm(
+                    portfolio_id=portfolio.id, created_at=now, **item)
+                session.add(row)
+            else:
+                row.target_weight = item["target_weight"]
+                row.min_weight = item["min_weight"]
+                row.max_weight = item["max_weight"]
+            row.status = "active"
+            row.updated_at = now
+        for identity, row in by_identity.items():
+            if identity not in active_identities and row.status == "active":
+                row.status = "inactive"
+                row.updated_at = now
+        stored_portfolio = session.get(UserPortfolioOrm, portfolio.id)
+        stored_portfolio.status = "active"
+        stored_portfolio.updated_at = now
+    snapshot_service.invalidate_dashboard(user_id)
+    return portfolio_detail(user_id)
+
+
+def _validate_allocation(asset_type: str, asset_key: str, target_weight: float,
+                         min_weight: float | None, max_weight: float | None) -> None:
+    if asset_type not in {"etf", "cash"}:
+        raise ValidationError("asset_type 仅支持 ETF 或 CASH")
+    if asset_type == "cash" and asset_key.lower() != "cash":
+        raise ValidationError("现金资产的 asset_key 必须为 cash")
+    if not 0 <= float(target_weight) <= 1:
+        raise ValidationError("target_weight 必须在 0 到 1 之间")
+    if min_weight is not None and not 0 <= float(min_weight) <= float(target_weight):
+        raise ValidationError("min_weight 必须在 0 到 target_weight 之间")
+    if max_weight is not None and not float(target_weight) <= float(max_weight) <= 1:
+        raise ValidationError("max_weight 必须在 target_weight 到 1 之间")
 
 
 def onboarding_steps(user_id: int) -> dict:
@@ -403,7 +399,7 @@ def onboarding_steps(user_id: int) -> dict:
         ), {"user_id": user_id}).scalar_one_or_none() is not None
         has_plan = session.execute(text(
             "SELECT code FROM investment_plan WHERE user_id=:user_id "
-            "AND status!='disabled' LIMIT 1"
+            "AND status IN ('active','paused') LIMIT 1"
         ), {"user_id": user_id}).scalar_one_or_none() is not None
         has_cash = session.execute(text(
             "SELECT id FROM cash_plan WHERE user_id=:user_id "
@@ -433,8 +429,11 @@ def cash_allocation(user_id: int) -> dict:
             "ORDER BY date DESC,id DESC LIMIT 1"
         ), {"user_id": user_id}).scalar_one_or_none()
         pending = session.execute(text(
-            "SELECT COALESCE(SUM(suggested_amount-actual_amount),0) FROM plan_execution "
-            "WHERE user_id=:user_id AND status='pending' AND suggested_amount>actual_amount"
+            "SELECT COALESCE(SUM(e.suggested_amount-e.actual_amount),0) "
+            "FROM plan_execution e "
+            "JOIN investment_plan p ON p.id=e.plan_id AND p.user_id=e.user_id "
+            "WHERE e.user_id=:user_id AND p.status='active' "
+            "AND e.status='pending' AND e.suggested_amount>e.actual_amount"
         ), {"user_id": user_id}).scalar_one()
         actual_rows = session.execute(text(
             "SELECT code,scheduled_date,actual_amount FROM plan_execution "
@@ -442,9 +441,9 @@ def cash_allocation(user_id: int) -> dict:
         ), {"user_id": user_id, "start": today.isoformat(),
             "end": planning_end.isoformat()}).mappings().all()
         active_plans = session.execute(text(
-            "SELECT p.code,p.frequency,p.normal_amount,p.weekday,p.start_date,p.status," 
+            "SELECT p.code,p.frequency,p.amount,p.execute_rule,p.status," 
             "COALESCE(e.name,p.code) AS name FROM investment_plan p "
-            "LEFT JOIN etf_info e ON e.code=p.code "
+            "LEFT JOIN etf_catalog e ON e.code=p.code "
             "WHERE p.user_id=:user_id AND p.status='active'"
         ), {"user_id": user_id}).mappings().all()
         current_budget = session.execute(text(
@@ -463,7 +462,10 @@ def cash_allocation(user_id: int) -> dict:
     planned_by_code: dict[str, dict] = {}
     for plan_row in active_plans:
         investment_plan = dict(plan_row)
-        amount = max(0.0, float(investment_plan.get("normal_amount") or 0))
+        rule = _execute_rule(investment_plan.pop("execute_rule", None))
+        investment_plan["weekday"] = rule.get("weekday")
+        investment_plan["start_date"] = rule.get("start_date")
+        amount = max(0.0, float(investment_plan.get("amount") or 0))
         if amount <= 0:
             continue
         for scheduled in scheduled_dates(investment_plan, today, planning_end):
@@ -482,7 +484,7 @@ def cash_allocation(user_id: int) -> dict:
     investment_reserve = max(0.0, total_cash - min_cash)
     available = max(0.0, investment_reserve - pending_commitments)
     monthly_planned = round(sum(
-        float(row.get("normal_amount") or 0)
+        float(row.get("amount") or 0)
         * (4.0 if row.get("frequency") == "weekly" else 1.0)
         for row in active_plans
     ), 2)
@@ -549,40 +551,13 @@ def cash_allocation(user_id: int) -> dict:
     }
 
 
-def set_investment_capacity(user_id: int, monthly_amount: float,
-                            source: str | None) -> dict:
-    """保存用户确认的投入能力；不改动计划、执行或资金事实。"""
-    now = _now()
-    with session_scope() as session:
-        existing = session.execute(text(
-            "SELECT id FROM cash_plan WHERE user_id=:user_id ORDER BY id LIMIT 1"
-        ), {"user_id": user_id}).scalar_one_or_none()
-        if existing is None:
-            session.execute(text(
-                "INSERT INTO cash_plan(id,min_cash,monthly_invest_amount,emergency_months,"
-                "monthly_invest_capacity,investment_capacity_source,capacity_created_at,"
-                "capacity_updated_at,user_id) VALUES(1,0,0,0,:amount,:source,:now,:now,:user_id)"
-            ), {"amount": monthly_amount, "source": source, "now": now,
-                "user_id": user_id})
-        else:
-            session.execute(text(
-                "UPDATE cash_plan SET monthly_invest_capacity=:amount,"
-                "investment_capacity_source=:source,capacity_updated_at=:now,"
-                "capacity_created_at=COALESCE(capacity_created_at,:now) "
-                "WHERE id=:id AND user_id=:user_id"
-            ), {"amount": monthly_amount, "source": source, "now": now,
-                "id": existing, "user_id": user_id})
-    snapshot_service.invalidate_dashboard(user_id)
-    return cash_allocation(user_id)
-
-
 def user_status(user_id: int) -> dict:
     today = _date.today()
     with session_scope() as session:
-        first_start = session.execute(text(
-            "SELECT MIN(start_date) FROM investment_plan WHERE user_id=:user_id "
-            "AND status!='disabled'"
-        ), {"user_id": user_id}).scalar_one_or_none()
+        rule_rows = session.execute(text(
+            "SELECT execute_rule FROM investment_plan WHERE user_id=:user_id "
+            "AND status IN ('active','paused')"
+        ), {"user_id": user_id}).scalars().all()
         execution = session.execute(text(
             "SELECT COUNT(*) AS total,"
             "SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed,"
@@ -600,6 +575,11 @@ def user_status(user_id: int) -> dict:
             UserPortfolioOrm.is_default == 1,
         ))
 
+    start_dates = [
+        rule.get("start_date") for value in rule_rows
+        if (rule := _execute_rule(value)).get("start_date")
+    ]
+    first_start = min(start_dates) if start_dates else None
     if not first_start:
         stage = "preparing"
     else:

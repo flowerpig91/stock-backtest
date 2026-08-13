@@ -580,7 +580,7 @@ onMounted(load)
               <el-table-column label="计划金额" width="140" align="right">
                 <template #default="{ row }">
                   <span v-if="row.boosted" class="muted" style="text-decoration: line-through">
-                    {{ money(row.normal_amount) }}
+                    {{ money(row.amount) }}
                   </span>
                   <b>　{{ money(row.amount) }}</b>
                 </template>

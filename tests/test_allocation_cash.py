@@ -5,7 +5,8 @@ from unittest.mock import patch
 
 from monitor.strategy.allocation import evaluate_allocation
 from monitor.strategy.portfolio_advice import generate_advice
-from web.routers.allocation import _by_category, _cash_deviation, get_allocation
+from web.routers.allocation import _by_category, _cash_deviation
+from monitor.services.allocation_service import get_allocation
 
 
 class CashAllocationTests(unittest.TestCase):
@@ -111,14 +112,17 @@ class CashAllocationTests(unittest.TestCase):
         with patch("monitor.services.allocation_service.db.get_positions", return_value=[]), \
                 patch("monitor.services.allocation_service.db.all_etf_info", return_value=[]), \
                 patch("monitor.services.allocation_service.db.get_daily_reports", return_value=[]), \
-                patch("monitor.services.allocation_service.db.all_asset_allocation", return_value=[]), \
+                patch("monitor.architecture_service.portfolio_detail", return_value={
+                    "allocations": [{"asset_type": "cash", "asset_key": "cash",
+                                     "target_weight": .2}],
+                }), \
                 patch("monitor.services.allocation_service.db.get_strategy_params",
-                      return_value={"cash_target_weight": 20}), \
+                      return_value={"over_band": 5}), \
                 patch("monitor.portfolio.asset_calculator.calculate", return_value={
                     "cash": 80_000, "stock_value": 20_000, "total_asset": 100_000,
                     "positions": [],
                 }):
-            response = get_allocation()
+            response = get_allocation(1)
         summary = response["portfolio_summary"]
         self.assertEqual(
             round(summary["cash_ratio"] + summary["equity_ratio"], 6), 1.0)

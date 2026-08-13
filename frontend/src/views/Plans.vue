@@ -19,7 +19,7 @@ const WEEKDAYS = [
 const STATUS_META: Record<string, { label: string; tag: string }> = {
   active: { label: '启用', tag: 'success' },
   paused: { label: '暂停', tag: 'warning' },
-  disabled: { label: '停用', tag: 'info' },
+  ended: { label: '已结束', tag: 'info' },
 }
 const EXECUTION_META: Record<string, { label: string; tag: string }> = {
   not_started: { label: '尚未开始', tag: 'info' },
@@ -63,14 +63,14 @@ async function load() {
 
 const dlg = ref(false)
 const form = reactive({
-  instrument_id: null as number | null, code: '', frequency: 'weekly', normal_amount: 0, boost_ratio: 1.5,
+  instrument_id: null as number | null, code: '', frequency: 'weekly', amount: 0, boost_ratio: 1.5,
   weekday: 'mon', status: 'active', start_date: null as string | null,
 })
 
 function openEdit(row?: any) {
   Object.assign(form, row
     ? { ...row }
-    : { instrument_id: null, code: '', frequency: 'weekly', normal_amount: 0, boost_ratio: 1.5,
+    : { instrument_id: null, code: '', frequency: 'weekly', amount: 0, boost_ratio: 1.5,
         weekday: 'mon', status: 'active', start_date: today() })
   dlg.value = true
 }
@@ -220,7 +220,7 @@ onMounted(load)
         <span>计划配置</span>
         <span class="muted">　按当前计划折算月度投入约 {{ money(suggested) }}</span>
       </template>
-      <el-table :data="plans" empty-text="暂无定投计划">
+      <el-table :data="plans" row-key="id" empty-text="暂无定投计划">
         <el-table-column prop="code" label="代码" width="100" />
         <el-table-column label="频率" width="90">
           <template #default="{ row }">{{ row.frequency === 'weekly' ? '每周' : '每月' }}</template>
@@ -233,7 +233,7 @@ onMounted(load)
           </template>
         </el-table-column>
         <el-table-column label="基础金额" width="120" align="right">
-          <template #default="{ row }">{{ money(row.normal_amount) }}</template>
+          <template #default="{ row }">{{ money(row.amount) }}</template>
         </el-table-column>
         <el-table-column label="状态" width="90">
           <template #default="{ row }">
@@ -276,13 +276,13 @@ onMounted(load)
           </el-select>
         </el-form-item>
         <el-form-item label="基础金额">
-          <el-input-number v-model="form.normal_amount" :min="0" :step="500" style="width: 100%" />
+          <el-input-number v-model="form.amount" :min="0" :step="500" style="width: 100%" />
         </el-form-item>
         <el-form-item label="状态">
           <el-radio-group v-model="form.status">
             <el-radio-button value="active">启用</el-radio-button>
             <el-radio-button value="paused">暂停</el-radio-button>
-            <el-radio-button value="disabled">停用</el-radio-button>
+            <el-radio-button value="ended">结束</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item label="生效日期">

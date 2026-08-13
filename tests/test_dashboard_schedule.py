@@ -1,4 +1,5 @@
 import unittest
+from datetime import date
 from unittest.mock import patch
 
 from sqlalchemy.exc import OperationalError
@@ -11,9 +12,23 @@ from monitor.services.dashboard_service import _weekly_plan
 
 
 class DashboardScheduleTest(unittest.TestCase):
+    @patch("web.routers.dashboard.db.get_investment_plans", return_value=[
+        {"id": 8, "status": "ended", "code": "588000"},
+    ])
+    @patch("monitor.plan_execution_service.refresh_execution_statuses", return_value=[{
+        "id": 91, "plan_id": 8, "code": "588000",
+        "scheduled_date": "2026-08-20", "status": "pending",
+    }])
+    @patch("monitor.plan_execution_service.generate_execution_instances", return_value=[])
+    def test_weekly_plan_hides_future_instances_of_ended_plan(
+        self, _generate, _refresh, _plans,
+    ):
+        self.assertEqual(_weekly_plan({}, user_id=5), [])
+
     @patch("monitor.plan_execution_service.refresh_execution_statuses", return_value=[])
     @patch("monitor.plan_execution_service.generate_execution_instances", return_value=[])
-    def test_weekly_plan_passes_dates_as_keywords(self, _generate, refresh):
+    @patch("web.routers.dashboard.db.get_investment_plans", return_value=[])
+    def test_weekly_plan_passes_dates_as_keywords(self, _plans, _generate, refresh):
         self.assertEqual(_weekly_plan({}, user_id=23), [])
         self.assertEqual(_generate.call_args.args[0], 23)
         args, kwargs = refresh.call_args
@@ -56,11 +71,35 @@ class DashboardScheduleTest(unittest.TestCase):
         self, _refresh, _generate, plans, _due,
     ):
         plans.return_value = [{
-            "code": "510300", "normal_amount": 1000, "status": "active"
+            "code": "510300", "amount": 1000, "status": "active"
         }]
         result = _today_plan([], {"510300": "沪深300ETF"}, {"items": []})
         self.assertEqual(len(result), 1)
         self.assertEqual(result[0]["amount"], 1000)
+        self.assertEqual(result[0]["status"], "待执行")
+
+    @patch("monitor.discipline.is_plan_due_on", return_value=True)
+    @patch("web.routers.dashboard.db.get_investment_plans")
+    @patch("monitor.plan_execution_service.generate_execution_instances", return_value=[])
+    @patch("monitor.plan_execution_service.refresh_execution_statuses")
+    def test_zero_market_advice_does_not_erase_due_plan_amount(
+        self, refresh, _generate, plans, _due,
+    ):
+        plans.return_value = [{
+            "code": "588000", "amount": 1000, "status": "active"
+        }]
+        refresh.return_value = [{
+            "id": 9, "code": "588000", "scheduled_date": date.today().isoformat(),
+            "suggested_amount": 1000, "actual_amount": 0, "status": "pending",
+        }]
+        guide = {"items": [{
+            "code": "588000", "action": "data_pending",
+            "suggested_amount": 0, "final_multiplier": 1,
+            "explanation": "等待行情", "reason_codes": ["data_pending"],
+        }]}
+        result = _today_plan([], {"588000": "科创50ETF"}, guide, user_id=7)
+        self.assertEqual(result[0]["amount"], 1000)
+        self.assertEqual(result[0]["suggested_amount"], 1000)
         self.assertEqual(result[0]["status"], "待执行")
 
     @patch("monitor.discipline.is_plan_due_on", return_value=True)

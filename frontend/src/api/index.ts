@@ -71,17 +71,17 @@ const post = <T>(url: string, body?: object, params?: object) =>
 const put = <T>(url: string, body?: object) => http.put<T>(url, body).then((r) => r.data)
 
 export const api = {
-  login: async (username: string, password: string) => {
-    const data = await post<any>('/auth/login', { username, password })
+  requestEmailCode: (email: string, purpose: 'login' | 'register') =>
+    post<any>('/auth/email/code', { email, purpose }),
+  emailAuth: async (email: string, code: string, registering = false, displayName = '') => {
+    const data = await post<any>(registering ? '/auth/email/register' : '/auth/email/login', {
+      email, code, display_name: displayName || undefined,
+      privacy_policy_version: registering ? '2026-08-10' : undefined,
+    })
     saveAuth(data)
     return data
   },
   me: () => get<any>('/auth/me'),
-  changePassword: (currentPassword: string, newPassword: string) =>
-    put<any>('/auth/password', {
-      current_password: currentPassword,
-      new_password: newPassword,
-    }),
   logout: async () => {
     const refreshToken = getRefreshToken()
     try {
@@ -103,9 +103,10 @@ export const api = {
   cash: () => get<any>('/cash'),
   changeCash: (body: object) => post<any>('/cash', body),
 
-  allocation: () => get<any>('/asset-allocation'),
-  setAllocation: (body: object) => put<any>('/asset-allocation', body),
-  setCashAllocation: (body: object) => put<any>('/asset-allocation/cash', body),
+  allocation: () => get<any>('/portfolio/analysis'),
+  portfolio: () => get<any>('/portfolio'),
+  replacePortfolioAllocations: (allocations: object[]) =>
+    put<any>('/portfolio/allocations', { allocations }),
 
   watchlist: () => get<any[]>('/user-watchlist'),
   addWatchlist: (instrumentId: number) => post<any>(`/user-watchlist/${instrumentId}`),
@@ -117,9 +118,11 @@ export const api = {
 
   plans: () => get<any>('/plans'),
   setPlan: (body: object) => post<any>('/plans', body),
+  setPlanStatusById: (planId: number, status: 'active' | 'paused' | 'ended') =>
+    http.patch(`/plans/id/${planId}/status`, { status }).then((r) => r.data),
+  endPlanById: (planId: number) =>
+    http.delete(`/plans/id/${planId}`).then((r) => r.data),
   planExecutions: (params?: object) => get<any[]>('/plan-executions', params),
-  checkins: (params?: object) => get<any[]>('/dca-checkin', params),
-  addCheckin: (body: object) => post<any>('/dca-checkin', body),
 
   strategyConfig: () => get<Record<string, Record<string, number>>>('/strategy-config'),
   setStrategyParam: (body: object) => put<any>('/strategy-config', body),
@@ -129,8 +132,6 @@ export const api = {
     get<any>('/investment-budget', period ? { period } : undefined),
   investmentBudgets: (limit = 24) => get<any[]>('/investment-budgets', { limit }),
   setInvestmentBudget: (body: object) => put<any>('/investment-budget', body),
-  systemConfig: () => get<Record<string, string>>('/system-config'),
-  setSystemConfig: (body: object) => put<any>('/system-config', body),
 
   signals: (limit = 100) => get<any[]>('/signals', { limit }),
   ackSignal: (id: number, handled: boolean) =>

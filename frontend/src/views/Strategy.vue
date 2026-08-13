@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api } from '@/api'
+import { api, getStoredUser } from '@/api'
 import { money } from '@/utils/format'
 
 const loading = ref(true)
@@ -9,7 +9,7 @@ const submitting = ref(false)
 const config = ref<Record<string, Record<string, number>>>({})
 const cashPlan = ref<any>(null)
 const investmentBudget = ref<any>(null)
-const sysConfig = ref<Record<string, string>>({})
+const isAdmin = getStoredUser()?.role === 'admin'
 const currentPeriod = new Date().toISOString().slice(0, 7)
 
 /** 策略组与参数的中文说明。库里存的是英文键，界面必须讲人话。 */
@@ -35,7 +35,7 @@ const PARAM_LABEL: Record<string, string> = {
   red: '红线', yellow: '黄线', green: '充足线',
   chase_gap: '距高点内(追高)', chase_rsi: 'RSI 过热线',
   panic_drop: '跌幅超过(恐慌)', panic_rsi: 'RSI 超卖线',
-  over_band: '结构偏离容忍带', cash_target_weight: '现金目标(%)',
+  over_band: '结构偏离容忍带',
   completion_far_below: '明显不足完成率', completion_below: '低于目标完成率',
   completion_reached: '达到目标完成率', completion_above: '超过目标上限完成率',
   normal_multiplier: '正常区倍率', watch_multiplier: '关注区倍率',
@@ -50,16 +50,15 @@ const PARAM_LABEL: Record<string, string> = {
 async function load() {
   loading.value = true
   try {
-    const [c, cp, sc, budget] = await Promise.all([
-      api.strategyConfig(), api.cashPlan(), api.systemConfig(),
+    const [c, cp, budget] = await Promise.all([
+      isAdmin ? api.strategyConfig() : Promise.resolve({}), api.cashPlan(),
       api.investmentBudget(currentPeriod),
     ])
     config.value = c
     cashPlan.value = cp
-    sysConfig.value = sc
     investmentBudget.value = budget
     Object.assign(planForm, cp.plan ?? {
-      min_cash: 0, monthly_invest_amount: cp.suggested_monthly, emergency_months: 6,
+      min_cash: 0, monthly_invest_capacity: cp.suggested_monthly, emergency_months: 6,
     })
     Object.assign(budgetForm, budget.budget ?? {
       period: currentPeriod, planned_amount: 0, status: 'active', note: '',
@@ -92,7 +91,7 @@ async function saveParam(group: string, name: string, value: number) {
 }
 
 /* 现金流计划 */
-const planForm = reactive({ min_cash: 0, monthly_invest_amount: 0, emergency_months: 6 })
+const planForm = reactive({ min_cash: 0, monthly_invest_capacity: 0, emergency_months: 6 })
 
 async function saveCashPlan() {
   submitting.value = true
@@ -105,39 +104,14 @@ async function saveCashPlan() {
   }
 }
 
-/* 非敏感系统设置 */
-const cfgForm = reactive({ key: '', value: '' })
-const CONFIG_KEYS = [
-  { key: 'telegram_chat_id', label: 'Telegram Chat ID', hint: '收件地址，不是密钥' },
-  { key: 'timezone', label: '时区', hint: '如 Asia/Shanghai' },
-  { key: 'currency', label: '默认币种', hint: '如 CNY' },
-  { key: 'nickname', label: '昵称', hint: '仅用于界面显示' },
-]
-
-async function saveConfig() {
-  if (!cfgForm.key) {
-    ElMessage.warning('请选择配置项')
-    return
-  }
-  submitting.value = true
-  try {
-    await api.setSystemConfig({ ...cfgForm })
-    ElMessage.success('已保存')
-    cfgForm.value = ''
-    await load()
-  } finally {
-    submitting.value = false
-  }
-}
-
 onMounted(load)
 </script>
 
 <template>
   <div class="page" v-loading="loading">
-    <h2 class="mb16" style="margin: 0 0 16px">策略参数</h2>
+    <h2 class="mb16" style="margin: 0 0 16px">资金规划</h2>
 
-    <el-alert class="mb16" type="warning" :closable="false" show-icon
+    <el-alert v-if="isAdmin" class="mb16" type="warning" :closable="false" show-icon
               title="改这里等于改系统的判断标准">
       <div class="disclaimer">
         所有阈值都存在数据库里，改完立即生效、不用重启。但历史信号会保留当时生效的策略版本号，
@@ -145,7 +119,7 @@ onMounted(load)
       </div>
     </el-alert>
 
-    <el-row :gutter="16" class="mb16">
+    <el-row v-if="isAdmin" :gutter="16" class="mb16">
       <el-col v-for="(params, group) in config" :key="group" :span="8" style="margin-bottom: 16px">
         <el-card shadow="never" style="height: 100%">
           <template #header>
@@ -235,6 +209,10 @@ onMounted(load)
             :title="cashPlan.evaluation.label" :description="cashPlan.evaluation.action" />
 
           <el-form :model="planForm" label-width="120px">
+            <el-form-item label="每月可投入">
+              <el-input-number v-model="planForm.monthly_invest_capacity" :min="0" :step="1000"
+                               style="width: 100%" />
+            </el-form-item>
             <el-form-item label="现金安全垫">
               <el-input-number v-model="planForm.min_cash" :min="0" :step="10000"
                                style="width: 100%" />
@@ -252,45 +230,12 @@ onMounted(load)
           </el-form>
           <el-button type="primary" :loading="submitting" @click="saveCashPlan">保存</el-button>
           <div class="disclaimer" style="margin-top: 12px">
-            现金流计划只配置安全垫和评估周期；未来基础投入统一来自启用中的定投计划，
-            不再维护第二套“每月计划投入”口径。市场增强金额会在每期建议中单独记录。
+            每月可投入表示长期新增资金能力；月均基础计划根据启用中的定投计划自动计算，
+            两者不会互相覆盖。当月特殊安排请使用上方的投资账户入金计划。
           </div>
         </el-card>
       </el-col>
 
-      <el-col :span="12">
-        <el-card shadow="never" style="height: 100%">
-          <template #header>系统设置</template>
-          <el-descriptions :column="1" border size="small" class="mb16">
-            <el-descriptions-item v-for="k in CONFIG_KEYS" :key="k.key" :label="k.label">
-              {{ sysConfig[k.key] ?? '—' }}
-              <span class="muted">　{{ k.hint }}</span>
-            </el-descriptions-item>
-          </el-descriptions>
-
-          <el-form :model="cfgForm" label-width="80px">
-            <el-form-item label="配置项">
-              <el-select v-model="cfgForm.key" style="width: 100%" placeholder="选择">
-                <el-option v-for="k in CONFIG_KEYS" :key="k.key" :value="k.key" :label="k.label" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="值">
-              <el-input v-model="cfgForm.value" />
-            </el-form-item>
-          </el-form>
-          <el-button type="primary" :loading="submitting" @click="saveConfig">保存</el-button>
-
-          <el-alert class="mb16" style="margin-top: 16px" type="info" :closable="false" show-icon
-                    title="密钥不在这里配">
-            <div class="disclaimer">
-              Telegram Bot Token 和 Web 访问令牌只能通过服务器环境变量设置
-              （可在 <code>monitor/config.py</code> 配置，环境变量也可覆盖），
-              接口会拒绝写入这类键——密钥进数据库就等于进了备份文件和日志。
-              Chat ID 不是密钥（只是个收件地址），所以可以在这里改。
-            </div>
-          </el-alert>
-        </el-card>
-      </el-col>
     </el-row>
   </div>
 </template>

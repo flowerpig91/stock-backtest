@@ -285,6 +285,8 @@ onMounted(load)
           　总资产 {{ money(asset?.total_asset) }}
           权益 {{ money(asset?.stock_value) }}（占总资产 {{ percent(asset?.equity_ratio) }}）
           现金 {{ money(asset?.cash) }}
+          累计盈亏 <span :class="pnlClass(asset?.total_profit)">{{ signedMoney(asset?.total_profit, 2) }}</span>
+          浮动盈亏 <span :class="pnlClass(asset?.unrealized_profit)">{{ signedMoney(asset?.unrealized_profit, 2) }}</span>
         </span>
       </template>
       <el-table :data="asset?.positions ?? []" empty-text="暂无持仓">

@@ -47,14 +47,16 @@ class TradeLog:
 
 
 @dataclass
-class PositionSyncLog:
-    """模式B 持仓同步记录（真相源之一，只增不改）。"""
-    date: str
+class PositionAdjustment:
+    """持仓校准事实：设定指定日期的份额和平均成本基线。"""
+    effective_date: str
     code: str
     shares: float
     avg_cost: float
     source: str = "manual_sync"
+    source_reference: str | None = None
     note: str = ""
+    created_at: str = ""
     id: int | None = None
     user_id: int | None = None
     instrument_id: int | None = None
@@ -62,7 +64,7 @@ class PositionSyncLog:
 
 @dataclass
 class Position:
-    """portfolio 表：计算缓存，只能由 recalculate_position() 写入，不直接 upsert。"""
+    """position 表：计算结果，只能由 recalculate_position() 写入。"""
     code: str
     shares: float
     avg_cost: float
@@ -73,8 +75,11 @@ class Position:
     source_reference: str | None = None
     user_id: int | None = None
     instrument_id: int | None = None
+    market_value: float | None = None
+    id: int | None = None
 
-    def market_value(self, price: float) -> float:
+    def value_at(self, price: float) -> float:
+        """按给定价格即时估值；与持久化的 market_value 投影字段区分。"""
         return self.shares * price
 
     def profit_loss(self, price: float) -> float:

@@ -7,7 +7,7 @@
 from monitor.database import orm_repository as _repository
 
 from monitor.database.models import (  # noqa: F401
-    EtfInfo, TradeLog, PositionSyncLog, Position, AccountFund, PortfolioSnapshot,
+    EtfInfo, TradeLog, PositionAdjustment, Position, AccountFund, PortfolioSnapshot,
 )
 
 # Keep explicit names here: this is the stable contract consumed by services.
@@ -21,17 +21,16 @@ from_types = (
     "get_etf_info", "all_etf_info", "upsert_etf_info",
     "get_watchlist", "watchlist_codes", "get_watch_item",
     "insert_trade", "get_trades", "get_trades_by_instrument",
-    "insert_position_sync", "get_latest_sync", "get_latest_sync_by_instrument",
+    "insert_position_adjustment", "get_latest_adjustment", "get_latest_adjustment_by_instrument",
     "upsert_position", "get_position", "get_position_by_instrument",
     "get_positions", "all_position_codes",
-    "get_asset_allocation", "all_asset_allocation", "set_asset_allocation",
     "insert_cash", "get_cash", "get_account_funds",
     "insert_snapshot", "get_snapshots", "get_latest_snapshot", "max_total_asset_before",
     "get_snapshots_range", "get_snapshot_on_or_before", "get_cash_plan", "set_cash_plan",
     "get_strategy_params", "set_strategy_param", "get_investment_plans",
-    "get_investment_plan", "set_investment_plan", "delete_investment_plan",
-    "insert_checkin", "get_checkins",
-    "record_price", "get_price_on_or_before", "upsert_range_metric", "get_range_metrics",
+    "get_investment_plan", "get_investment_plan_by_id", "set_investment_plan",
+    "set_investment_plan_status_by_id",
+    "get_price_on_or_before", "upsert_range_metric", "get_range_metrics",
     "record_premium", "upsert_unit_nav", "get_premium_history", "avg_premium",
     "get_premium_thresholds", "set_premium_thresholds", "upsert_overnight_reference",
     "get_overnight_reference", "upsert_daily_report", "get_daily_reports",

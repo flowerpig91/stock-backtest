@@ -32,6 +32,7 @@ def build_dashboard(user_id: int | None = None) -> dict:
     from monitor.strategy import allocation as alloc_mod
     from monitor.strategy import cash_defense
     from monitor import investment_budget
+    from monitor.services.allocation_service import portfolio_targets
 
     today = _date.today().strftime("%Y-%m-%d")
     relevant_codes = _user_instrument_codes(user_id)
@@ -55,8 +56,12 @@ def build_dashboard(user_id: int | None = None) -> dict:
     ]
     opportunity = {r["code"] for r in guide_reports
                    if r["position_zone"] in ("low", "extreme")}
+    allocation_targets, cash_target = portfolio_targets(user_id)
     allocation = alloc_mod.evaluate_allocation(
-        asset, db.all_asset_allocation(), name_by_code, opportunity)
+        asset, allocation_targets, name_by_code, opportunity, {
+            **db.get_strategy_params("allocation"),
+            "cash_target_weight": cash_target * 100.0,
+        })
 
     discipline_stats = disc.compute_discipline(period="ytd")
     # 定时扫描通常在交易时段执行。扫描前也应能展示今日计划与规则，因此规则指南
@@ -242,12 +247,24 @@ def _weekly_plan(name_by_code: dict[str, str],
     """返回从明天开始未来 7 天的执行实例，避免与今日行动重复。"""
     from monitor import plan_execution_service as execution_service
 
+    # plan_execution 是历史执行事实，计划结束后不能删除；但首页未来计划只能投影
+    # 当前 active 计划，不能继续展示已暂停/结束计划预先生成的实例。
+    active_plan_ids = {
+        int(plan["id"])
+        for plan in db.get_investment_plans(user_id=user_id)
+        if plan.get("status") == "active"
+    }
     today = _date.today()
     start = today + timedelta(days=1)
     end = today + timedelta(days=7)
     execution_service.generate_execution_instances(user_id, start, end)
     rows = execution_service.refresh_execution_statuses(
         user_id=user_id, start=start, end=end, as_of=today)
+    rows = [
+        row for row in rows
+        if row.get("plan_id") is not None
+        and int(row["plan_id"]) in active_plan_ids
+    ]
     status_labels = {
         "not_started": "尚未开始", "pending": "待执行", "completed": "已执行",
         "waited": "按规则等待", "skipped": "已跳过", "missed": "未完成",
@@ -291,6 +308,7 @@ def _investment_guide(
     from monitor.strategy.drawdown import classify_drawdown
     from monitor.strategy.portfolio_advice import config_from_params, generate_advice
     from monitor.strategy.premium_analysis import analyze_code
+    from monitor.services.allocation_service import portfolio_targets
 
     advice_config = config_from_params(
         db.get_strategy_params("investment_rule"), db.get_strategy_params("premium"))
@@ -299,7 +317,8 @@ def _investment_guide(
     }
     due_codes = {code for code, plan in raw_plans.items()
                  if is_plan_due_on(plan, _date.today())}
-    targets = {t["code"]: t for t in db.all_asset_allocation()}
+    target_rows, cash_target = portfolio_targets(user_id)
+    targets = {t["code"]: t for t in target_rows}
     report_by_code = {r["code"]: r for r in reports}
     # 规则匹配的对象来自当前配置，而不是依赖“今天是否已经生成报告”。这样新的一天
     # 在定时扫描前、以及新建计划暂时没有日报时，都不会得到一块空白区域。
@@ -316,7 +335,10 @@ def _investment_guide(
     }
     allocation_by_code = {
         row["code"]: row for row in alloc_mod.evaluate_allocation(
-            asset, list(targets.values()), name_by_code, opportunity_codes)
+            asset, list(targets.values()), name_by_code, opportunity_codes, {
+                **db.get_strategy_params("allocation"),
+                "cash_target_weight": cash_target * 100.0,
+            })
     }
     mv_by_code = {p["code"]: p["market_value"] for p in asset.get("positions", [])}
     band = db.get_strategy_params("allocation").get("over_band", 5.0) / 100.0
@@ -372,7 +394,7 @@ def _investment_guide(
             "allocation_priority": allocation_fact.get("allocation_priority"),
             "allocation_priority_rank": allocation_fact.get("allocation_priority_rank"),
             "allocation_reason_codes": allocation_fact.get("reason_codes"),
-            "base_dca_amount": plan.get("normal_amount", 0.0) if plan else 0.0,
+            "base_dca_amount": plan.get("amount", 0.0) if plan else 0.0,
             "available_cash": available_cash, "cash_status": cash_status,
             "is_qdii": is_qdii,
             "premium_rate": prem.get("premium_pct") if prem else None,
@@ -538,8 +560,8 @@ def _today_plan(reports: list[dict], name_by_code: dict,
         code = plan["code"]
         advice = advice_by_code.get(code)
         execution = execution_by_code.get(code)
-        normal_amount = plan.get("normal_amount") or 0
-        if normal_amount <= 0:
+        amount = plan.get("amount") or 0
+        if amount <= 0:
             continue
 
         # 行情/规则数据缺失不能改变“今天是执行日”这个事实。保留基础计划并明确提示
@@ -549,7 +571,7 @@ def _today_plan(reports: list[dict], name_by_code: dict,
             out.append({
                 "code": code, "name": name_by_code.get(code, code),
                 "plan_execution_id": execution.get("id") if execution else None,
-                "normal_amount": normal_amount, "amount": normal_amount,
+                "amount": amount, "amount": amount,
                 "actual_amount": execution.get("actual_amount", 0.0) if execution else 0.0,
                 "boosted": False, "status": "已执行" if completed else "待执行",
                 "reason": (
@@ -563,6 +585,11 @@ def _today_plan(reports: list[dict], name_by_code: dict,
         blocked = advice["action"] in {
             "no_action", "pause_purchase", "wait_for_premium", "rebalance_needed",
             "target_reached"}
+        execution_amount = float(
+            (execution or {}).get("suggested_amount") or amount
+        )
+        advised_amount = float(advice.get("suggested_amount") or 0.0)
+        display_amount = advised_amount if advised_amount > 0 else execution_amount
         if execution and execution.get("status") == "completed":
             status = "已执行"
         elif execution and execution.get("status") == "waited":
@@ -572,8 +599,8 @@ def _today_plan(reports: list[dict], name_by_code: dict,
 
         out.append({"code": code, "name": name_by_code.get(code, code),
                     "plan_execution_id": execution.get("id") if execution else None,
-                    "normal_amount": normal_amount,
-                    "amount": advice["suggested_amount"],
+                    "amount": display_amount,
+                    "suggested_amount": display_amount,
                     "actual_amount": (
                         execution.get("actual_amount", 0.0) if execution else 0.0
                     ),
@@ -657,8 +684,9 @@ def _investment_status(asset: dict, cash: dict, cash_plan: dict,
     )
 
     cash_ratio = float(asset.get("cash_ratio") or 0.0)
-    allocation_params = db.get_strategy_params("allocation")
-    cash_target = float(allocation_params.get("cash_target_weight") or 0.0) / 100.0
+    target_equity = sum(float(row.get("target_total_asset_ratio") or 0.0)
+                        for row in allocation)
+    cash_target = max(0.0, 1.0 - target_equity) if allocation else 0.0
     if (cash_plan.get("available_cash") or 0.0) <= 0 or cash.get("level") == "red":
         stage, stage_code = "防守期", "defensive"
     elif cash_ratio > cash_target + 0.10:

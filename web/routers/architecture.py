@@ -8,16 +8,21 @@ from pydantic import BaseModel, Field
 from monitor import architecture_service as service
 from monitor.database.orm_models import UserOrm
 from web import deps
-from web.schemas import InvestmentCapacityIn
-from monitor.services.errors import NotFoundError
+from monitor.services.errors import NotFoundError, ValidationError
 
 router = APIRouter(tags=["architecture-v1.2"])
 
 
 class PortfolioAllocationIn(BaseModel):
-    target_type: str = Field(pattern="^(etf|benchmark|cash)$")
-    target_key: str = Field(min_length=1, max_length=64)
+    asset_type: str = Field(pattern="^(etf|cash)$")
+    asset_key: str = Field(min_length=1, max_length=64)
     target_weight: float = Field(ge=0, le=1)
+    min_weight: float | None = Field(default=None, ge=0, le=1)
+    max_weight: float | None = Field(default=None, ge=0, le=1)
+
+
+class PortfolioAllocationsReplaceIn(BaseModel):
+    allocations: list[PortfolioAllocationIn] = Field(min_length=1)
 
 
 @router.get("/etfs/search")
@@ -98,15 +103,17 @@ def get_portfolio(user: UserOrm = Depends(deps.current_user)) -> dict:
     return service.portfolio_detail(user.id)
 
 
-@router.put("/portfolio/allocation")
+@router.put("/portfolio/allocations")
 @transactional
-def set_portfolio_allocation(
-    body: PortfolioAllocationIn,
+def replace_portfolio_allocations(
+    body: PortfolioAllocationsReplaceIn,
     user: UserOrm = Depends(deps.current_user),
 ) -> dict:
-    result = service.set_portfolio_allocation(
-        user.id, body.target_type, body.target_key, body.target_weight)
-    return result
+    try:
+        return service.replace_portfolio_allocations(
+            user.id, [item.model_dump() for item in body.allocations])
+    except ValidationError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @router.get("/onboarding/steps")
@@ -122,17 +129,6 @@ def onboarding_status(user: UserOrm = Depends(deps.current_user)) -> dict:
 @router.get("/cash-allocation")
 def cash_allocation(user: UserOrm = Depends(deps.current_user)) -> dict:
     return service.cash_allocation(user.id)
-
-
-@router.put("/investment-capacity")
-@transactional
-def set_investment_capacity(
-    body: InvestmentCapacityIn,
-    user: UserOrm = Depends(deps.current_user),
-) -> dict:
-    result = service.set_investment_capacity(
-        user.id, body.monthly_amount, body.source)
-    return result
 
 
 @router.get("/user/status")

@@ -1,16 +1,16 @@
 """
-持仓服务：模式A（流水）+ 模式B（同步）双真相源，portfolio 是两者推导出的计算缓存。
+持仓服务：交易事实与持仓校准事实共同推导 position 计算结果。
 
-record_trade()（模式A）写 trade_logs，sync_position()（模式B）写 position_sync_logs，
+record_trade() 写 trade_logs，sync_position() 写 position_adjustment，
 两者都各自"只增不改"，从不互相覆盖。当前持仓统一由 recalculate_position() 算出：
 
     trade_logs ────────┐
                         ▼
-                  recalculate_position() ──→ portfolio（计算缓存）
+                  recalculate_position() ──→ position（计算结果）
                         ▲
-    position_sync_logs ─┘（人工同步 = 重放的新起点，不覆盖、不删除 trade_logs）
+    position_adjustment ─┘（持仓校准 = 重放的新起点）
 
-取 position_sync_logs 里最新一条同步记录作为重放基准（没有则从 0 开始），
+取 position_adjustment 里最新一条校准事实作为重放基准（没有则从 0 开始），
 再把该同步日期之后的 trade_logs 按买/卖公式重放上去，得到最终 shares/avg_cost。
 
 现金记账只有一条路径：record_trade() 写完 trade_logs 后，在同一次调用里自动生成
@@ -27,7 +27,7 @@ from __future__ import annotations
 from datetime import date as _date
 
 from monitor import database as db
-from monitor.database.models import TradeLog, PositionSyncLog, Position
+from monitor.database.models import TradeLog, PositionAdjustment, Position
 
 
 def deposit(user_id: int, amount: float, date: str | None = None, note: str = "入金",
@@ -71,17 +71,35 @@ def record_trade(user_id: int, code: str, action: str, shares: float, price: flo
         raise ValueError("action 必须是 buy 或 sell")
     if shares <= 0 or price <= 0:
         raise ValueError("shares 和 price 必须为正")
+    if plan_execution_id is not None:
+        from monitor import plan_execution_service
+        execution = plan_execution_service.get_execution_instance(
+            user_id, plan_execution_id)
+        if execution is None:
+            raise ValueError("计划执行实例不存在")
+        if action != "buy":
+            raise ValueError("只有买入交易可以关联定投计划")
+        if int(execution["instrument_id"]) != int(instrument_id):
+            raise ValueError("交易标的与计划执行实例不一致")
 
     date = date or _today()
     gross = round(shares * price, 4)
 
     if action == "buy":
         net_amount = round(gross + fee, 2)      # 实际扣款
+        available_cash = float(db.get_cash(user_id) or 0)
+        if net_amount > available_cash + 1e-9:
+            raise ValueError(
+                f"可用现金不足：当前 {available_cash:.2f}，本次买入需要 "
+                f"{net_amount:.2f}。请先记录转入资金。"
+            )
         cash_change = -net_amount
+        sell_avg_cost = 0.0
     else:  # sell
         current = db.get_position_by_instrument(user_id, instrument_id)
         if current and shares > current.shares + 1e-9:
             raise ValueError(f"卖出数量 {shares} 超过持仓 {current.shares}（{code}）")
+        sell_avg_cost = float(current.avg_cost) if current else 0.0
         net_amount = round(gross - fee, 2)       # 实际到账
         cash_change = net_amount
 
@@ -96,7 +114,7 @@ def record_trade(user_id: int, code: str, action: str, shares: float, price: flo
     # 2) 现金：record_trade 是唯一自动写入口，调用方不用也不该再手工记一笔
     cash_balance = db.insert_cash(user_id, action, cash_change, "trade", date,
                                   note=f"{action} {code} {shares}@{price}")
-    # 3) 重算持仓（唯一写 portfolio 的入口）
+    # 3) 重算持仓（唯一写 position 的入口）
     pos = recalculate_position(user_id, code)
     if plan_execution_id is not None:
         from monitor import investment_budget
@@ -112,10 +130,10 @@ def record_trade(user_id: int, code: str, action: str, shares: float, price: flo
             investment_budget.refresh_actual(int(period_budget["id"]))
 
     realized_pnl = 0.0
-    if action == "sell" and pos:
+    if action == "sell":
         # 已实现盈亏 = (卖出价 - 卖出前的平均成本) * 卖出份额 - 手续费；
-        # 卖出前成本 = 重算后 avg_cost（加权平均法卖出不改变成本），直接用当前值即可。
-        realized_pnl = round((price - pos["avg_cost"]) * shares - fee, 2)
+        # 必须使用卖出前均价；全部卖出后 position 均价已经归零。
+        realized_pnl = round((price - sell_avg_cost) * shares - fee, 2)
 
     return {
         "code": code, "action": action, "shares": shares, "price": price,
@@ -129,16 +147,16 @@ def record_trade(user_id: int, code: str, action: str, shares: float, price: flo
 def sync_position(user_id: int, code: str, shares: float, avg_cost: float,
                   date: str | None = None, note: str = "") -> dict:
     """
-    快速同步持仓（模式B）。只插入 position_sync_logs，不直接改 portfolio——
-    真正的 portfolio 更新经 recalculate_position() 统一完成，和模式A 共用同一条计算路径。
+    快速同步持仓。只插入不可变 position_adjustment 校准事实，
+    真正的 position 更新经 recalculate_position() 统一完成。
     """
     if shares < 0 or avg_cost < 0:
         raise ValueError("shares 和 avg_cost 不能为负")
     from monitor.instrument_service import instrument_id_for_code
     instrument_id = instrument_id_for_code(code)
     date = date or _today()
-    db.insert_position_sync(PositionSyncLog(
-        date=date, code=code, shares=shares, avg_cost=avg_cost,
+    db.insert_position_adjustment(PositionAdjustment(
+        effective_date=date, code=code, shares=shares, avg_cost=avg_cost,
         source="manual_sync", note=note,
         instrument_id=instrument_id), user_id)
     return recalculate_position(user_id, code)
@@ -146,14 +164,15 @@ def sync_position(user_id: int, code: str, shares: float, avg_cost: float,
 
 def recalculate_position(user_id: int, code: str) -> dict:
     """
-    portfolio 的唯一写入口。取 position_sync_logs 最新一条作为重放基准
+    position 的唯一写入口。取 position_adjustment 最新一条作为重放基准
     （没有则从 0 开始），重放该基准之后的 trade_logs，得到最终 shares/avg_cost。
     """
     from monitor.instrument_service import instrument_id_for_code
     instrument_id = instrument_id_for_code(code)
-    latest_sync = db.get_latest_sync_by_instrument(user_id, instrument_id)
+    latest_sync = db.get_latest_adjustment_by_instrument(user_id, instrument_id)
     if latest_sync:
-        shares, cost, since = latest_sync.shares, latest_sync.avg_cost, latest_sync.date
+        shares, cost, since = (latest_sync.shares, latest_sync.avg_cost,
+                               latest_sync.effective_date)
     else:
         shares, cost, since = 0.0, 0.0, None
 
@@ -173,7 +192,7 @@ def recalculate_position(user_id: int, code: str) -> dict:
         position_source = (
             "broker_sync" if latest_sync.source == "broker_sync" else "manual_adjust"
         )
-        source_as_of = latest_sync.date
+        source_as_of = latest_sync.effective_date
         source_reference = str(latest_sync.id) if latest_sync.id is not None else None
     else:
         position_source = "trade_replay"
