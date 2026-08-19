@@ -1,6 +1,6 @@
 # ETF Keep
 
-ETF Keep 是一个面向长期 ETF 投资者的开源记录与纪律管理工具。它将关注标的、定投计划、计划执行、交易、持仓、现金和市场观察放在同一套数据模型中，并提供 Web、iOS 所需的统一 API。
+ETF Keep 是一个面向长期 ETF 投资者的开源记录与纪律管理工具。它将关注标的、定投计划、计划执行、交易、持仓、现金和市场观察放在同一套数据模型中，并提供 Web、App 所需的统一 API。
 
 > 本项目仅用于投资记录、数据分析与软件学习，不构成投资建议，也不会连接券商自动交易。
 
@@ -132,36 +132,6 @@ cd frontend && npm ci && npm run build
 ```
 
 测试默认不应连接或修改生产数据库。涉及数据库的集成检查必须显式提供测试库 URL。
-
-## 部署与更新
-
-建议使用 Nginx/Caddy 终止 HTTPS，并由 systemd、Docker Compose 或其他进程管理器启动 Uvicorn。生产环境必须：
-
-- 使用独立、最小权限的 MySQL 用户和强密码
-- 设置随机的 `ETF_JWT_SECRET`
-- 不把 `.env`、APNS 私钥、Telegram Token 提交到 Git
-- 只在一个实例运行调度器；其他实例设置 `ETF_DISABLE_SCHEDULER=1`
-- 接入真实邮箱验证码服务
-- 定期备份 MySQL
-
-常规代码更新流程：
-
-```bash
-git pull --ff-only
-source .venv/bin/activate
-pip install -r requirements.txt
-cd frontend && npm ci && npm run build && cd ..
-sudo systemctl restart etf-keep
-```
-
-更新已有数据库前请先备份，并执行对应版本的增量 migration；不要用 `sql/init.sql` 覆盖生产库。
-
-## 安全说明
-
-- 所有用户业务查询必须使用当前登录用户的 `user_id`
-- `trade_logs`、`account_funds` 是业务事实；持仓与统计是投影/计算结果
-- API 令牌保存在客户端本地存储，生产环境必须启用 HTTPS
-- 发现安全问题时请不要公开提交包含真实账号、Token 或数据库内容的 Issue
 
 ## License
 
