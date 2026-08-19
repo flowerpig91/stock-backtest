@@ -8,6 +8,10 @@ SET NAMES utf8mb4;
 
 CREATE DATABASE IF NOT EXISTS `stock` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
+CREATE USER IF NOT EXISTS 'etf_keep'@'%' IDENTIFIED BY 'etf_keep';
+
+GRANT ALL PRIVILEGES ON `stock`.* TO 'etf_keep'@'%';
+
 USE `stock`;
 
 SET FOREIGN_KEY_CHECKS = 0;

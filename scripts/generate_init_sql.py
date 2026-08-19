@@ -16,9 +16,21 @@ from monitor.database.orm_base import Base  # noqa: E402
 from monitor.database import orm_models  # noqa: F401,E402
 
 
-def render(database: str) -> str:
-    if not database.replace("_", "").isalnum():
-        raise ValueError("database name may only contain letters, digits and underscores")
+def _identifier(value: str, label: str) -> str:
+    if not value.replace("_", "").isalnum():
+        raise ValueError(f"{label} may only contain letters, digits and underscores")
+    return value
+
+
+def _literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "''")
+
+
+def render(database: str, app_user: str, app_password: str) -> str:
+    database = _identifier(database, "database name")
+    app_user = _identifier(app_user, "application user")
+    if not app_password:
+        raise ValueError("application password must not be empty")
     dialect = mysql.dialect()
     statements = [
         "-- ETF Keep fresh-install schema.",
@@ -26,6 +38,11 @@ def render(database: str) -> str:
         "-- Regenerate with: python scripts/generate_init_sql.py",
         "SET NAMES utf8mb4;",
         f"CREATE DATABASE IF NOT EXISTS `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;",
+        (
+            f"CREATE USER IF NOT EXISTS '{_literal(app_user)}'@'%' "
+            f"IDENTIFIED BY '{_literal(app_password)}';"
+        ),
+        f"GRANT ALL PRIVILEGES ON `{database}`.* TO '{_literal(app_user)}'@'%';",
         f"USE `{database}`;",
         "SET FOREIGN_KEY_CHECKS = 0;",
     ]
@@ -41,10 +58,14 @@ def render(database: str) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--database", default="stock")
+    parser.add_argument("--app-user", default="etf_keep")
+    parser.add_argument("--app-password", default="etf_keep")
     parser.add_argument("--output", type=Path, default=ROOT / "sql" / "init.sql")
     args = parser.parse_args()
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(render(args.database), encoding="utf-8")
+    args.output.write_text(
+        render(args.database, args.app_user, args.app_password), encoding="utf-8"
+    )
     print(f"wrote {args.output}")
 
 

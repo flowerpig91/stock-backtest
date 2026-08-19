@@ -42,18 +42,27 @@ sql/init.sql             全新安装的 MySQL 初始化结构
 
 ### 1. 准备 MySQL
 
-先用具有建库权限的账号导入结构：
+先用具有建库和创建用户权限的账号导入结构：
 
 ```bash
 mysql -u root -p < sql/init.sql
 ```
 
-再为应用创建独立账号（密码仅为本地示例，请自行替换）：
+初始化文件会创建本地开发应用账号：
 
-```sql
-CREATE USER IF NOT EXISTS 'etf_keep'@'localhost' IDENTIFIED BY 'etf_keep';
-GRANT ALL PRIVILEGES ON stock.* TO 'etf_keep'@'localhost';
-FLUSH PRIVILEGES;
+```text
+用户名：etf_keep
+密码：etf_keep
+```
+
+该账号允许从任意主机连接，便于本机或 Docker 开发，不能直接用于生产环境。
+生产部署请生成自定义 SQL，使用强密码并配合防火墙限制数据库访问：
+
+```bash
+python scripts/generate_init_sql.py \
+  --app-user etf_keep \
+  --app-password '请替换为强密码'
+mysql -u root -p < sql/init.sql
 ```
 
 `sql/init.sql` 面向全新数据库，来源是当前 SQLAlchemy ORM。它不会导入用户、交易或行情数据，也不能替代已有生产库的增量 migration。
