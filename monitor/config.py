@@ -62,10 +62,11 @@ TIMEZONE = "Asia/Shanghai"
 # 财富里程碑默认目标金额（长期财富规划模块，V1.5）。不建表配置，query 参数可覆盖。
 WEALTH_MILESTONES = [500_000, 1_000_000, 3_000_000, 5_000_000]
 
-# ETF Keep 运行时只支持 MySQL。建议通过 DATABASE_URL 环境变量覆盖，避免把
-# 数据库密码提交进仓库：
-# mysql+pymysql://etf_keep:password@127.0.0.1:3306/etf_keep?charset=utf8mb4
-DATABASE_URL_CONFIG = "mysql+pymysql://root:root123456@127.0.0.1:3306/stock?charset=utf8mb4"
+# ETF Keep 运行时只支持 MySQL。默认值仅用于本机开发；生产环境必须通过
+# DATABASE_URL 注入独立账号与强密码，不要把凭据写进代码或提交到 Git。
+DATABASE_URL_CONFIG = (
+    "mysql+pymysql://etf_keep:etf_keep@127.0.0.1:3306/stock?charset=utf8mb4"
+)
 DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip()
 if not DATABASE_URL.startswith("mysql"):
     raise RuntimeError("ETF Keep 运行时仅支持 MySQL，请配置 mysql+pymysql:// DATABASE_URL")
@@ -112,13 +113,11 @@ LOG_BACKUP_COUNT = 30             # 每天零点归档，保留最近 30 天
 LOG_FORMAT = "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
 
 # ─────────────────────── 登录与通知配置 ─────────────────────────────
-# 可直接在这里配置，适合单机/Linux 简单部署。环境变量仍拥有更高优先级，方便
-# systemd、Docker 等部署方式覆盖。修改后需要重启服务。
-#
-# 注意：此文件若会提交到公开仓库，请不要填写真实密钥，改用环境变量。
-WEB_ACCESS_TOKEN = "admin"                 # 旧版共享密码兼容配置；新登录默认 admin/admin
-TELEGRAM_BOT_TOKEN_CONFIG = "8837437907:AAH-YSkmppMw1mu4lxkuku2-gb5e5WZc7nA"          # 例如：123456789:AAExampleToken
-TELEGRAM_CHAT_ID_CONFIG = "-1004466214362"            # 例如：123456789
+# 所有密钥只允许通过环境变量注入。WEB_ACCESS_TOKEN 仅作为旧版 JWT secret
+# 兼容兜底；公开部署应显式设置随机的 ETF_JWT_SECRET。
+WEB_ACCESS_TOKEN = ""
+TELEGRAM_BOT_TOKEN_CONFIG = ""
+TELEGRAM_CHAT_ID_CONFIG = ""
 
 TELEGRAM_BOT_TOKEN = os.getenv(
     "TELEGRAM_BOT_TOKEN", TELEGRAM_BOT_TOKEN_CONFIG).strip()

@@ -7,7 +7,7 @@ FastAPI 应用入口
 
 启动：
     uvicorn web.main:app --host 127.0.0.1 --port 8000            # 本机自用
-    uvicorn web.main:app --host 0.0.0.0 --port 8000              # 服务器部署（需配置访问密码）
+    uvicorn web.main:app --host 0.0.0.0 --port 8000              # 服务器部署（必须配置 HTTPS 与密钥）
 
 前端构建产物存在时自动挂载 frontend/dist；不存在时 API 照常可用，
 根路径给一句提示，不至于报 500。

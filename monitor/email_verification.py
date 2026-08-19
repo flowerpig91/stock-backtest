@@ -33,7 +33,12 @@ def normalize_email(value: str) -> str:
 
 
 def _verification_code() -> str:
-    return os.getenv("ETF_EMAIL_VERIFICATION_CODE", "1234").strip() or "1234"
+    code = os.getenv("ETF_EMAIL_VERIFICATION_CODE", "").strip()
+    if not code:
+        raise RuntimeError(
+            "请配置 ETF_EMAIL_VERIFICATION_CODE；生产环境应接入真实邮件服务"
+        )
+    return code
 
 
 def _check_limit(store: dict[str, deque[float]], key: str, maximum: int) -> None:

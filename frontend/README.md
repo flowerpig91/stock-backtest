@@ -1,55 +1,66 @@
-# ETF Keep 前端
+# ETF Keep Web
 
-Vue3 + Vite + TypeScript + Element Plus + ECharts。UI 组件一律用 Element Plus，
-图表用 ECharts（经 vue-echarts 封装），不自己造轮子——项目里只写业务组装和展示格式化。
+ETF Keep 的 Web 客户端，使用 Vue 3 + TypeScript + Vite 构建。它和 iOS 客户端复用后端 `/api/v1`，业务口径由后端统一计算。
+
+## 技术栈
+
+- Vue 3
+- TypeScript
+- Vite 6
+- Vue Router
+- Element Plus
+- ECharts / vue-echarts
+- Axios
 
 ## 开发
 
-```bash
-npm install
-npm run dev          # 前端 5173，/api 自动代理到后端 127.0.0.1:8000
-```
-
-后端另开一个终端：
+要求 Node.js 20+、npm 10+，并先在 `127.0.0.1:8000` 启动 ETF Keep 后端。
 
 ```bash
-cd .. && uvicorn web.main:app --reload --port 8000
+npm ci
+npm run dev
 ```
 
-后端只使用 MySQL。开发前请设置 `DATABASE_URL`，并确认 MySQL 已启动；前端不直接
-连接数据库，所有数据均通过 `/api` 接口访问。
+打开 <http://127.0.0.1:5173>。Vite 会把 `/api` 代理到 `http://127.0.0.1:8000`，无需单独配置 CORS。
+
+## 登录
+
+Web 使用邮箱验证码注册/登录：
+
+1. `POST /api/v1/auth/email/code`
+2. `POST /api/v1/auth/email/register` 或 `/auth/email/login`
+3. 后续请求携带 Bearer access token
+4. access token 过期后通过 refresh token 自动刷新
+
+当前后端验证码仍是 MVP 固定验证码实现。生产发布前需要接入真实邮件服务，详见仓库根 [README](../README.md)。
 
 ## 构建
 
 ```bash
-npm run build        # 产物到 frontend/dist
+npm run build
 ```
 
-`web/main.py` 会自动挂载 `frontend/dist`，构建完直接访问后端端口即可，
-不需要单独起前端服务、也不需要 Nginx。
+产物写入 `frontend/dist/`。FastAPI 启动时会自动托管该目录，并处理 Vue Router history fallback。
 
-## 页面（8 个，全部已实现）
+本地预览构建产物：
 
-| 页面 | 路径 | 内容 |
-|---|---|---|
-| 仪表盘 | `/dashboard` | 资产总览、现金流计划、投资状态四维星级、今日定投计划、今日状态卡、资产曲线+最大回撤、最近信号（可标记已查看/已处理） |
-| 持仓管理 | `/positions` | 持仓明细、记一笔（模式A）、快速同步（模式B）、出入金、交易流水、现金台账 |
-| 资产配置 | `/allocation` | 大类饼图（含现金）、目标 vs 实际条形图、偏离明细、目标/上下限编辑 |
-| 关注列表 | `/watchlist` | 关注标的增删、ETF 基础信息 |
-| 定投计划 | `/plans` | 计划配置（频率/执行日/金额/加码/状态/生效起）、定投打卡、投资纪律卡片 |
-| 策略参数 | `/strategy` | 六组策略阈值在线编辑、现金流计划、非敏感系统设置 |
-| 市场监控 | `/market` | 每日位置报表、多周期区间位置、QDII 溢价历史（带均值线）、信号历史、月度复盘 |
-| 财富规划 | `/wealth` | 三档情景复利曲线、财富里程碑时间线、本金 vs 复利拆解、熊市心理模拟 |
+```bash
+npm run preview
+```
 
-## 约定
+## 目录
 
-- **所有内部枚举都要翻成中文再展示**：`red`/`opportunity`/`extreme` 这类是库里的标识，
-  不要直接透给界面。映射表统一放 `src/utils/format.ts`。
-- **涨红跌绿**：`pnlClass()` 统一处理，不要在组件里各写一套颜色判断。
-- **金额/百分比格式化**走 `format.ts`，不在模板里手写 `toFixed`。
-- 页面只做展示与录入，任何"该买多少"的计算都来自后端——前端不重新实现业务规则。
+```text
+src/api/       API 客户端、令牌刷新
+src/router/    页面路由和登录守卫
+src/views/     功能页面
+src/App.vue    主布局与导航
+```
 
-## 访问令牌
+## 开发约定
 
-后端绑 `127.0.0.1` 且未设 `ETF_ACCESS_TOKEN` 时无需令牌。部署到服务器后，
-首次请求返回 401，页面会弹框让你输入令牌并存进 localStorage。
+- 不在 Web 端重复实现盈亏、计划执行或纪律统计算法
+- 不绕过后端直接读取数据库
+- 新增用户接口必须依赖当前登录用户，禁止跨用户聚合
+- 金额、状态和字段名称尽量复用后端已有定义
+- 提交前至少运行 `npm run build`

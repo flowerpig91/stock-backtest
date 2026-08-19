@@ -2,6 +2,9 @@ reports/*
 data/*
 monitor_data/*
 logs/*
+.env
+.env.*
+!.env.example
 *.db
 *.sqlite
 *.sqlite3
@@ -13,4 +16,5 @@ frontend/dist/
 frontend/auto-imports.d.ts
 frontend/components.d.ts
 .idea
+**/.DS_Store
 venv

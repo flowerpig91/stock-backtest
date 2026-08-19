@@ -20,8 +20,7 @@ TAG_NAMES = {
 OPERATION_SUMMARIES = {
     "login": "登录并签发会话令牌", "refresh": "刷新会话令牌",
     "logout": "退出当前会话", "me": "查询当前用户",
-    "change_password": "修改当前用户密码", "current_profile": "查询个人资料",
-    "update_profile": "更新个人资料", "update_password": "更新账户密码",
+    "current_profile": "查询个人资料", "update_profile": "更新个人资料",
     "register_device": "注册 iOS 推送设备", "remove_device": "删除推送设备",
     "get_notification_preferences": "查询通知偏好", "set_notification_preferences": "更新通知偏好",
     "ai_coach_placeholder": "AI 投资教练（预留）", "ai_conversations_placeholder": "AI 会话列表（预留）",
@@ -72,7 +71,6 @@ FIELD_DESCRIPTIONS = {
     "ctx": "校验器提供的补充上下文", "request_id": "用于日志追踪的请求 ID",
     "code": "境内上市 ETF 六位证券代码", "symbol": "境内上市 ETF 代码",
     "market": "交易市场，当前业务仅使用 CN",
-    "password": "登录密码", "current_password": "当前密码", "new_password": "新密码",
     "refresh_token": "用于刷新会话的令牌", "device_id": "客户端设备唯一标识",
     "device_token": "APNs 设备推送令牌", "display_name": "用户显示名称",
     "platform": "客户端平台", "environment": "推送环境", "enabled": "是否启用",
