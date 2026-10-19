@@ -15,6 +15,12 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 PRIVACY_POLICY_VERSION = "2026-08-10"
 
 
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64, description="登录账号")
+    password: str = Field(min_length=1, max_length=256, description="登录密码")
+    device_id: str | None = Field(default=None, max_length=128)
+
+
 class RefreshRequest(BaseModel):
     refresh_token: str = Field(min_length=20)
 
@@ -40,6 +46,18 @@ class DeleteAccountRequest(BaseModel):
     confirmation: Literal["DELETE"] = Field(description="删除确认固定传 DELETE")
     verification_code: str | None = Field(
         default=None, min_length=4, max_length=12, description="邮箱账号删除验证码")
+
+
+@router.post("/login")
+@transactional
+def login(body: LoginRequest) -> dict:
+    user = auth.authenticate(body.username, body.password)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="账号或密码不正确",
+        )
+    return {**auth.issue_tokens(user, body.device_id), "user": auth.public_user(user)}
 
 
 def _client_key(request: Request) -> str:

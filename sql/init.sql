@@ -664,7 +664,9 @@ CREATE TABLE IF NOT EXISTS user_watchlist (
 
 CREATE TABLE IF NOT EXISTS users (
 	id INTEGER NOT NULL COMMENT '自增主键' AUTO_INCREMENT, 
-	email VARCHAR(254) NOT NULL COMMENT '登录邮箱，标准化后系统内唯一', 
+	username VARCHAR(64) NOT NULL COMMENT '登录账号，系统内唯一', 
+	email VARCHAR(254) COMMENT '登录邮箱，标准化后系统内唯一', 
+	password_hash VARCHAR(255) NOT NULL COMMENT 'PBKDF2-SHA256 密码摘要', 
 	privacy_policy_version VARCHAR(32) COMMENT '用户同意的隐私政策版本', 
 	privacy_accepted_at VARCHAR(32) COMMENT '用户同意隐私政策时间', 
 	display_name VARCHAR(128) NOT NULL COMMENT '用户显示名称' DEFAULT '', 
@@ -675,6 +677,7 @@ CREATE TABLE IF NOT EXISTS users (
 	created_at VARCHAR(32) NOT NULL COMMENT '创建时间', 
 	updated_at VARCHAR(32) COMMENT '最后更新时间', 
 	PRIMARY KEY (id), 
+	CONSTRAINT uq_users_username UNIQUE (username), 
 	CONSTRAINT uq_users_email UNIQUE (email)
 )COMMENT='ETF Keep登录用户';
 

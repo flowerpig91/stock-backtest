@@ -6,7 +6,7 @@ ETF Keep 是一个面向长期 ETF 投资者的开源记录与纪律管理工具
 
 ## 主要能力
 
-- 邮箱验证码注册与登录，用户数据按 `user_id` 隔离
+- Web 账号密码登录，并保留邮箱验证码接口供已有客户端兼容；用户数据按 `user_id` 隔离
 - ETF 关注、定投计划与执行记录
 - 买卖交易、现金流水、持仓投影与累计盈亏
 - 长期组合目标与资金规划
@@ -87,6 +87,8 @@ cp .env.example .env
 ```dotenv
 DATABASE_URL=mysql+pymysql://etf_keep:etf_keep@127.0.0.1:3306/stock?charset=utf8mb4
 ETF_JWT_SECRET=请替换为随机长字符串
+ETF_INITIAL_USERNAME=admin
+ETF_INITIAL_PASSWORD=请替换为强密码
 ETF_EMAIL_VERIFICATION_CODE=1234
 ```
 
@@ -96,14 +98,13 @@ ETF_EMAIL_VERIFICATION_CODE=1234
 openssl rand -hex 32
 ```
 
-加载环境变量并启动：
+后端会自动读取项目根目录的 `.env`，可以直接启动：
 
 ```bash
-set -a
-source .env
-set +a
 uvicorn web.main:app --host 127.0.0.1 --port 8000
 ```
+
+系统或容器已经注入的环境变量优先于 `.env`，不会被文件配置覆盖。
 
 打开：
 
@@ -112,6 +113,8 @@ uvicorn web.main:app --host 127.0.0.1 --port 8000
 - 健康检查：<http://127.0.0.1:8000/api/v1/health>
 
 当前邮箱验证模块是 MVP 固定验证码实现，不会真正发送邮件。公开互联网部署前必须接入邮件服务，并移除固定验证码流程。
+
+Web 管理端使用 `ETF_INITIAL_USERNAME` / `ETF_INITIAL_PASSWORD` 登录。这两个参数只在首次创建账号，或从旧的纯邮箱认证数据库补齐首个账号时生效；重启服务不会覆盖数据库内已有密码。
 
 ### 3. 构建 Web
 

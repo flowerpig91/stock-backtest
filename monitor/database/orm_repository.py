@@ -27,6 +27,8 @@ def migrate() -> None:
 
 def init_db() -> None:
     create_schema()
+    from monitor.database.auth_migration import migrate_password_auth
+    migrate_password_auth()
     _queries.get_conn = get_conn
     _queries.seed_strategy_config()
     _queries.seed_premium_thresholds()

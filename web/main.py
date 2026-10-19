@@ -31,7 +31,7 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 from web import deps  # noqa: E402
 from web.demo import router as demo  # noqa: E402
 from web.routers import (  # noqa: E402
-    allocation, architecture, auth, budgets, dashboard, discipline, ios, market_data,
+    ai_coach, allocation, architecture, auth, budgets, dashboard, discipline, ios, market_data,
     notifications, plans, positions, premium, review, signals, strategy, wealth, wealth_archive,
 )
 from monitor.logging_config import setup_logging  # noqa: E402
@@ -117,12 +117,24 @@ async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
         404: "NOT_FOUND", 409: "CONFLICT", 429: "RATE_LIMITED",
         501: "NOT_IMPLEMENTED", 503: "SERVICE_UNAVAILABLE",
     }
+    ai_error_messages = {
+        "AI_COACH_DISABLED": "AI 投资教练当前未启用",
+        "AI_COACH_UNAVAILABLE": "AI 投资教练暂时不可用，请稍后重试",
+        "AI_COACH_TIMEOUT": "AI 投资教练响应超时，请稍后重试",
+        "AI_COACH_INVALID_RESPONSE": "AI 投资教练暂时无法生成有效回答",
+        "AI_COACH_CONTEXT_UNAVAILABLE": "暂时无法读取投资上下文",
+    }
+    ai_error_code = (
+        exc.detail if isinstance(exc.detail, str) and exc.detail in ai_error_messages
+        else None
+    )
     return JSONResponse(
         status_code=exc.status_code,
         headers=exc.headers,
         content={
-            "code": code_by_status.get(exc.status_code, "REQUEST_FAILED"),
-            "detail": exc.detail,
+            "code": ai_error_code or code_by_status.get(
+                exc.status_code, "REQUEST_FAILED"),
+            "detail": ai_error_messages.get(ai_error_code, exc.detail),
             "request_id": request.state.request_id,
         },
     )
@@ -151,7 +163,7 @@ app.include_router(
 
 for r in (dashboard, positions, allocation, plans, budgets,
           strategy, signals, premium, discipline, review, wealth, market_data,
-          wealth_archive, notifications):
+          wealth_archive, notifications, ai_coach):
     app.include_router(r.router, prefix="/api/v1",
                        dependencies=[Depends(deps.token_required)])
 

@@ -1,4 +1,4 @@
-"""ETF Keep email-code account authentication and token lifecycle."""
+"""ETF Keep password/email-code authentication and token lifecycle."""
 from __future__ import annotations
 
 import base64
@@ -18,6 +18,7 @@ from monitor.database.orm_models import UserOrm, UserSessionOrm
 UTC = timezone.utc
 ACCESS_MINUTES = int(os.getenv("ETF_ACCESS_TOKEN_MINUTES", "15"))
 REFRESH_DAYS = int(os.getenv("ETF_REFRESH_TOKEN_DAYS", "30"))
+PBKDF2_ITERATIONS = 310_000
 
 
 def _now() -> datetime:
@@ -36,6 +37,26 @@ def _b64decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), salt, PBKDF2_ITERATIONS)
+    return "pbkdf2_sha256${}${}${}".format(
+        PBKDF2_ITERATIONS, _b64encode(salt), _b64encode(digest))
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        algorithm, iterations, salt_text, expected_text = encoded.split("$", 3)
+        if algorithm != "pbkdf2_sha256":
+            return False
+        actual = hashlib.pbkdf2_hmac(
+            "sha256", password.encode(), _b64decode(salt_text), int(iterations))
+        return hmac.compare_digest(actual, _b64decode(expected_text))
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 def _jwt_secret() -> bytes:
     secret = os.getenv("ETF_JWT_SECRET", "").strip()
     if not secret:
@@ -52,7 +73,7 @@ def create_access_token(user: UserOrm, session_id: int | None = None) -> tuple[s
         {"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     payload = _b64encode(json.dumps({
         "sub": str(user.id), "sid": session_id,
-        "email": user.email, "role": user.role,
+        "username": user.username, "email": user.email, "role": user.role,
         "iat": int(now.timestamp()), "exp": int(expires.timestamp()),
     }, separators=(",", ":")).encode())
     signature = _b64encode(hmac.new(
@@ -75,6 +96,17 @@ def decode_access_token(token: str) -> dict:
         raise ValueError("invalid access token") from exc
 
 
+def authenticate(username: str, password: str) -> UserOrm | None:
+    normalized = username.strip()
+    with session_scope() as session:
+        user = session.scalar(select(UserOrm).where(UserOrm.username == normalized))
+        if (not user or user.status != "active"
+                or not verify_password(password, user.password_hash)):
+            return None
+        session.expunge(user)
+        return user
+
+
 def get_user_by_email(email: str) -> UserOrm | None:
     with session_scope() as session:
         user = session.scalar(select(UserOrm).where(UserOrm.email == email))
@@ -93,7 +125,9 @@ def create_email_user(
         if existing:
             raise ValueError("该邮箱已注册")
         user = UserOrm(
+            username="email_" + hashlib.sha256(email.encode()).hexdigest()[:24],
             email=email,
+            password_hash=hash_password(secrets.token_urlsafe(48)),
             privacy_policy_version=privacy_policy_version,
             privacy_accepted_at=now,
             display_name=display_name.strip() or email.split("@", 1)[0],
@@ -173,7 +207,7 @@ def revoke_refresh_token(refresh_token: str, user_id: int | None = None) -> None
 
 def public_user(user: UserOrm) -> dict:
     return {
-        "id": user.id, "email": user.email,
+        "id": user.id, "username": user.username, "email": user.email,
         "display_name": user.display_name, "avatar_url": user.avatar_url,
         "role": user.role,
     }

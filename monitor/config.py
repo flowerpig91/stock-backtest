@@ -10,6 +10,11 @@ import os
 
 # 复用项目根配置（数据区间、目录）
 from config import ROOT_DIR, DEFAULT_START  # noqa: F401
+from dotenv import load_dotenv
+
+# 本地开发直接运行 uvicorn 时也读取项目根目录 .env。系统/容器已经注入的变量
+# 优先级更高，override=False 不会被文件中的值覆盖。
+load_dotenv(ROOT_DIR / ".env", override=False)
 
 # ─────────────────────── 策略版本 ────────────────────────────────────
 # 规则阈值发生实质性调整时手动递增。写入 daily_position_report/signal_history，
@@ -70,6 +75,22 @@ DATABASE_URL_CONFIG = (
 DATABASE_URL = os.getenv("DATABASE_URL", DATABASE_URL_CONFIG).strip()
 if not DATABASE_URL.startswith("mysql"):
     raise RuntimeError("ETF Keep 运行时仅支持 MySQL，请配置 mysql+pymysql:// DATABASE_URL")
+
+# ─────────────────────── AI 投资教练 ───────────────────────────────
+# 默认关闭，避免未配置外部服务时改变现有应用行为。API Key 只从环境读取，
+# 不进入数据库、日志或 API 响应。
+AI_COACH_ENABLED = os.getenv("AI_COACH_ENABLED", "false").strip().lower() in {
+    "1", "true", "yes", "on",
+}
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "").strip()
+ANTHROPIC_BASE_URL = os.getenv("ANTHROPIC_BASE_URL", "").strip() or None
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5").strip() or "claude-sonnet-5"
+AI_COACH_TIMEOUT = float(os.getenv("AI_COACH_TIMEOUT", "30"))
+AI_COACH_MAX_TOKENS = int(os.getenv("AI_COACH_MAX_TOKENS", "1200"))
+if AI_COACH_TIMEOUT <= 0:
+    raise RuntimeError("AI_COACH_TIMEOUT 必须大于 0")
+if AI_COACH_MAX_TOKENS <= 0:
+    raise RuntimeError("AI_COACH_MAX_TOKENS 必须大于 0")
 
 # ─────────────────────── Redis（可选加速层）────────────────────────
 # 不配置时系统保持原有 MySQL-only 行为。Redis故障时缓存变成 miss，锁和队列

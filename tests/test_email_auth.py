@@ -50,6 +50,7 @@ class EmailAuthenticationTests(unittest.TestCase):
 
     def test_email_and_account_delete_contracts_are_registered(self):
         paths = app.openapi()["paths"]
+        self.assertIn("/api/v1/auth/login", paths)
         self.assertIn("/api/v1/auth/email/code", paths)
         self.assertIn("/api/v1/auth/email/register", paths)
         self.assertIn("/api/v1/auth/email/login", paths)
@@ -58,12 +59,21 @@ class EmailAuthenticationTests(unittest.TestCase):
 
     def test_user_model_has_unique_email_identity(self):
         self.assertIn("email", UserOrm.__table__.columns)
+        self.assertIn("username", UserOrm.__table__.columns)
+        self.assertIn("password_hash", UserOrm.__table__.columns)
         unique_columns = {
             tuple(constraint.columns.keys())
             for constraint in UserOrm.__table__.constraints
             if constraint.__class__.__name__ == "UniqueConstraint"
         }
         self.assertIn(("email",), unique_columns)
+        self.assertIn(("username",), unique_columns)
+
+    def test_password_hash_is_salted_and_verifiable(self):
+        encoded = auth.hash_password("correct horse battery staple")
+        self.assertNotIn("correct horse battery staple", encoded)
+        self.assertTrue(auth.verify_password("correct horse battery staple", encoded))
+        self.assertFalse(auth.verify_password("wrong", encoded))
 
     def test_account_delete_anonymizes_identity_and_preserves_facts(self):
         session = Mock()

@@ -71,6 +71,11 @@ const post = <T>(url: string, body?: object, params?: object) =>
 const put = <T>(url: string, body?: object) => http.put<T>(url, body).then((r) => r.data)
 
 export const api = {
+  login: async (username: string, password: string) => {
+    const data = await post<any>('/auth/login', { username, password })
+    saveAuth(data)
+    return data
+  },
   requestEmailCode: (email: string, purpose: 'login' | 'register') =>
     post<any>('/auth/email/code', { email, purpose }),
   emailAuth: async (email: string, code: string, registering = false, displayName = '') => {

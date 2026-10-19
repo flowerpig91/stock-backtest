@@ -36,7 +36,7 @@ async function logout() {
         券商负责买卖与扣款，<br />这里负责计划、陪伴、<br />资金安排与长期记录。
       </div>
       <div style="margin: auto 16px 16px; border-top: 1px solid var(--el-border-color-light); padding-top: 14px">
-        <div style="font-size: 13px; margin-bottom: 8px">{{ currentUser?.display_name || currentUser?.email }}</div>
+        <div style="font-size: 13px; margin-bottom: 8px">{{ currentUser?.display_name || currentUser?.username || currentUser?.email }}</div>
         <el-button text type="primary" style="padding: 0" @click="logout">退出登录</el-button>
       </div>
     </el-aside>
