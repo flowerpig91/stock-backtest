@@ -1,0 +1,41 @@
+# 版本控制 / IDE
+.git
+.idea
+.vscode
+**/.DS_Store
+
+# 本地环境与密钥（绝不能进入镜像）
+.env
+.env.*
+!.env.example
+.venv
+venv
+
+# 运行时产物
+data
+logs
+reports
+monitor_data
+.run
+*.db
+*.sqlite
+*.sqlite3
+
+# Python 缓存
+**/__pycache__
+**/*.pyc
+
+# 前端：镜像内重新安装和构建
+frontend/node_modules
+frontend/dist
+frontend/.idea
+frontend/auto-imports.d.ts
+frontend/components.d.ts
+
+# 与运行无关
+tests
+docs
+docker
+sql
+scripts
+README.md

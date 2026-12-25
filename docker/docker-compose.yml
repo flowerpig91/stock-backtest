@@ -1,0 +1,50 @@
+# ETF Keep：后端 API + Web 页面（后端托管前端构建产物）。数据库使用服务器上已有的 MySQL，
+# 本配置不再自带 MySQL 容器。
+#
+#   1) 先在已有 MySQL 中导入 sql/init.sql 和 docker/mysql/02-demo-data.sql（见 DEPLOY.md）
+#   2) cp .env.example .env，填好 DEMO_DATABASE_URL 等
+#   3) cd docker && docker compose up -d --build
+#   打开 http://<服务器>:8000    账号 demo / demo1234
+#
+# 完整部署说明见 docker/DEPLOY.md。
+#
+# 可调参数统一使用 DEMO_ 前缀（环境变量或 docker/.env 均可，模板见 .env.example）。
+# 刻意不复用 ETF_* / DATABASE_URL 等名字，避免开发用的密钥和开关渗进容器。
+# 默认值只用于本地演示，公开部署前务必替换 DEMO_JWT_SECRET 和数据库密码。
+
+name: etf-keep
+
+services:
+  app:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        PIP_INDEX_URL: ${DEMO_PIP_INDEX_URL:-https://pypi.org/simple}
+        NPM_REGISTRY: ${DEMO_NPM_REGISTRY:-https://registry.npmjs.org}
+    image: etf-keep:demo
+    container_name: etf-keep-app
+    restart: unless-stopped
+    ports:
+      - "${DEMO_APP_PORT:-8000}:8000"
+    # 让容器能用 host.docker.internal 访问宿主机上的 MySQL（Linux 需要这一行）。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      # MySQL 在宿主机时用 host.docker.internal；在其他机器时直接写它的 IP/域名。
+      DATABASE_URL: ${DEMO_DATABASE_URL:-mysql+pymysql://etf_keep:etf_keep@host.docker.internal:3306/stock?charset=utf8mb4}
+      ETF_JWT_SECRET: ${DEMO_JWT_SECRET:-demo-only-secret-change-me-before-any-public-deployment}
+      # demo 账号已由模拟数据写入；这两项只在库里没有任何用户时才会生效。
+      ETF_INITIAL_USERNAME: ${DEMO_INITIAL_USERNAME:-admin}
+      ETF_INITIAL_PASSWORD: ${DEMO_INITIAL_PASSWORD:-admin12345}
+      ETF_EMAIL_VERIFICATION_CODE: ${DEMO_EMAIL_VERIFICATION_CODE:-1234}
+      # 默认关闭定时任务：否则后台会联网抓取真实行情，与模拟数据混在一起。
+      # 想体验真实行情同步，设 DEMO_DISABLE_SCHEDULER=0（需要容器能访问外网）。
+      ETF_DISABLE_SCHEDULER: ${DEMO_DISABLE_SCHEDULER:-1}
+      AI_COACH_ENABLED: "false"
+      TZ: Asia/Shanghai
+    volumes:
+      - app_logs:/app/logs
+
+volumes:
+  app_logs:

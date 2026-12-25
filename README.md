@@ -38,6 +38,28 @@ sql/init.sql             全新安装的 MySQL 初始化结构
 
 运行时生成的 `data/`、`logs/`、`reports/` 和 `frontend/dist/` 已被 Git 忽略，不属于源码发布内容。
 
+## Docker 演示部署
+
+Docker 配置都在 [docker/](docker/) 目录，详细步骤见 [docker/DEPLOY.md](docker/DEPLOY.md)。只部署后端 API + Web 页面（后端直接托管前端构建产物），**数据库使用已有的 MySQL**，并附带模拟数据用于演示。
+
+```bash
+# 1) 在已有 MySQL 中导入表结构和模拟数据
+mysql -uroot -p < sql/init.sql
+mysql -uroot -p < docker/mysql/02-demo-data.sql
+
+# 2) 配置并启动
+cd docker
+cp .env.example .env      # 填写 DEMO_DATABASE_URL、DEMO_JWT_SECRET 等
+docker compose up -d --build
+```
+
+打开 <http://localhost:8000>，使用演示账号 `demo` / `demo1234` 登录。
+
+- 模拟数据：8 只 ETF 约 300 个交易日的行情、5 个周定投计划、近 300 笔交易与现金流水、持仓与资产快照、QDII 溢价、消息等。所有行情均为随机游走生成，不对应真实价格。
+- 默认关闭后台定时任务，避免联网抓取的真实行情和模拟数据混在一起；页面上的「立即扫描」同理，演示时不必点。需要真实同步时设 `DEMO_DISABLE_SCHEDULER=0`。
+- 模拟数据日期以生成当天为终点，放久了用 `python scripts/generate_demo_sql.py` 重新生成并重新导入。
+- 对外提供服务前请按 DEPLOY.md 的「安全清单」更换密钥、验证码和数据库密码。
+
 ## 本地启动
 
 ### 1. 准备 MySQL
@@ -139,3 +161,6 @@ cd frontend && npm ci && npm run build
 ## License
 
 [MIT](LICENSE)
+
+
+source venv/bin/activate
